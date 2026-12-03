@@ -1,0 +1,40 @@
+# ===== macOS =====
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ===== IntelliJ and other IDEs =====
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# ===== Environment files =====
+.env
+.env.*
+!.env.example
+
+# ===== Java / Maven build output =====
+target/
+*.class
+hs_err_pid*
+replay_pid*
+
+# ===== Node / npm build output =====
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+.eslintcache
+
+# ===== Test coverage and logs =====
+coverage/
+*.log
