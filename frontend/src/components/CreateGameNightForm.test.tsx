@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { participantSessions, sessionKey } from '../session/participantSession'
@@ -46,16 +46,21 @@ function mockApi(createResponse: () => Promise<Response>): Mock<typeof fetch> {
   return fetchMock
 }
 
+/** The create card. The home page also has a join form with its own "Your name" field. */
+function createForm() {
+  return within(screen.getByRole('region', { name: 'Start a game night' }))
+}
+
 function titleInput(): HTMLInputElement {
-  return screen.getByLabelText('Game night title')
+  return createForm().getByLabelText('Game night title')
 }
 
 function nameInput(): HTMLInputElement {
-  return screen.getByLabelText('Your name')
+  return createForm().getByLabelText('Your name')
 }
 
 function submitButton(): HTMLButtonElement {
-  return screen.getByRole('button', { name: /create game night|setting the table/i })
+  return createForm().getByRole('button', { name: /create game night|setting the table/i })
 }
 
 function fillAndSubmit(title: string, displayName: string) {

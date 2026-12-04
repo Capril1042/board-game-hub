@@ -1,4 +1,5 @@
 import { CreateGameNightForm } from '../components/CreateGameNightForm'
+import { JoinGameNightForm } from '../components/JoinGameNightForm'
 
 const steps = [
   { number: '01', title: 'Create', text: 'Name your game night and pick a display name.' },
@@ -6,7 +7,7 @@ const steps = [
   { number: '03', title: 'Vote', text: 'Add games, cast one vote each, see the winner.' },
 ] as const
 
-/** Landing page: the pitch, the create-game-night form, and how it works. */
+/** Landing page: the pitch, the create and join forms, and how it works. */
 export function HomePage() {
   return (
     <section className="flex flex-col gap-12 pt-10 sm:pt-16">
@@ -24,16 +25,29 @@ export function HomePage() {
           </p>
         </div>
 
-        <section
-          aria-labelledby="create-game-night-heading"
-          className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:p-8"
-        >
-          <h2 id="create-game-night-heading" className="font-display text-2xl font-semibold text-cream-50">
-            Start a game night
-          </h2>
-          <p className="mt-1 mb-6 text-sm text-cream-400">You&apos;ll get a share code to send your friends.</p>
-          <CreateGameNightForm />
-        </section>
+        <div className="flex flex-col gap-6">
+          <section
+            aria-labelledby="create-game-night-heading"
+            className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:p-8"
+          >
+            <h2 id="create-game-night-heading" className="font-display text-2xl font-semibold text-cream-50">
+              Start a game night
+            </h2>
+            <p className="mt-1 mb-6 text-sm text-cream-400">You&apos;ll get a share code to send your friends.</p>
+            <CreateGameNightForm />
+          </section>
+
+          <section
+            aria-labelledby="join-game-night-heading"
+            className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:p-8"
+          >
+            <h2 id="join-game-night-heading" className="font-display text-2xl font-semibold text-cream-50">
+              Join a game night
+            </h2>
+            <p className="mt-1 mb-6 text-sm text-cream-400">Got a share code from a friend?</p>
+            <JoinGameNightForm />
+          </section>
+        </div>
       </div>
 
       <ol className="grid gap-4 sm:grid-cols-3">

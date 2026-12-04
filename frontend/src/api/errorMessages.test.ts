@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { ApiError } from './ApiError'
-import { apiErrorMessage, validationMessage } from './errorMessages'
+import { apiErrorMessage, shareCodeMessage, validationMessage } from './errorMessages'
 
 function apiError(code: string, status = 400): ApiError {
   return new ApiError({ status, code, detail: 'developer detail, never shown', retryable: false })
@@ -54,4 +54,17 @@ describe('validationMessage', () => {
       'Keep it to 40 characters or fewer.',
     )
   })
+})
+
+describe('shareCodeMessage', () => {
+  it.each(['', '   ', '\u00a0\t'])('asks for a missing share code (%j)', (raw) => {
+    expect(shareCodeMessage(raw)).toBe('Enter the share code from your invite.')
+  })
+
+  it.each(['ABC', 'ABCDEFGHJKM', '0OIL1ABCDE', 'https://example.com/g/ABCDEFGHJK'])(
+    'explains the format for an invalid share code (%j)',
+    (raw) => {
+      expect(shareCodeMessage(raw)).toBe('Share codes are 10 letters and numbers. Check your invite.')
+    },
+  )
 })

@@ -9,6 +9,7 @@ interface TextFieldProps {
   readonly error?: string | undefined
   readonly placeholder?: string | undefined
   readonly autoComplete?: string | undefined
+  readonly autoCapitalize?: string | undefined
   readonly ref?: Ref<HTMLInputElement> | undefined
 }
 
@@ -18,7 +19,7 @@ interface TextFieldProps {
  * No `maxLength` attribute on purpose: browsers count UTF-16 units, while the backend's limits
  * count code points, so an emoji would hit the browser's limit early. Length is checked on submit.
  */
-export function TextField({ label, name, value, onChange, error, placeholder, autoComplete, ref }: TextFieldProps) {
+export function TextField({ label, name, value, onChange, error, placeholder, autoComplete, autoCapitalize, ref }: TextFieldProps) {
   const id = useId()
   const errorId = `${id}-error`
 
@@ -38,6 +39,7 @@ export function TextField({ label, name, value, onChange, error, placeholder, au
         }}
         placeholder={placeholder}
         autoComplete={autoComplete}
+        autoCapitalize={autoCapitalize}
         spellCheck={false}
         aria-invalid={error === undefined ? undefined : true}
         aria-describedby={error === undefined ? undefined : errorId}

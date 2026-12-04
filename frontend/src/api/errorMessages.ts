@@ -1,5 +1,5 @@
 import { isApiError } from './ApiError'
-import type { TextValidationResult } from './validation'
+import { trimInput, type TextValidationResult } from './validation'
 
 /**
  * User-facing text for failures. Chosen from an ApiError's `code` only, never from its `detail`
@@ -45,4 +45,14 @@ export function validationMessage(
     return REQUIRED_MESSAGES[field]
   }
   return `Keep it to ${String(result.maxLength)} characters or fewer.`
+}
+
+/**
+ * A message for a share code that parseShareCode rejected: missing (empty after trimming) or not
+ * 10 characters from the share-code alphabet.
+ */
+export function shareCodeMessage(raw: string): string {
+  return trimInput(raw) === ''
+    ? 'Enter the share code from your invite.'
+    : 'Share codes are 10 letters and numbers. Check your invite.'
 }

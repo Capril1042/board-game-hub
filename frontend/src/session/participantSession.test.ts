@@ -289,6 +289,66 @@ describe('when localStorage is full (QuotaExceededError)', () => {
   })
 })
 
+describe('isMemoryOnly', () => {
+  function failWrites() {
+    return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw quotaExceededError()
+    })
+  }
+
+  it('is false when nothing is saved', () => {
+    expect(realStore().isMemoryOnly('ABCDEFGHJK')).toBe(false)
+  })
+
+  it('is false for a session persisted to localStorage', () => {
+    const store = realStore()
+    store.saveSession(SESSION_A)
+
+    expect(store.isMemoryOnly('ABCDEFGHJK')).toBe(false)
+  })
+
+  it('is true for a session that could only be kept in memory, by any spelling of its code', () => {
+    failWrites()
+    const store = realStore()
+    store.saveSession(SESSION_A)
+
+    expect(store.isMemoryOnly('ABCDEFGHJK')).toBe(true)
+    expect(store.isMemoryOnly(' abcdefghjk ')).toBe(true)
+    expect(store.isMemoryOnly('23456789MN')).toBe(false)
+  })
+
+  it('is true when localStorage is blocked altogether', () => {
+    const store = createSessionStore(() => {
+      throw securityError()
+    })
+    store.saveSession(SESSION_A)
+
+    expect(store.isMemoryOnly('ABCDEFGHJK')).toBe(true)
+  })
+
+  it('becomes false once the session is persisted again, or cleared', () => {
+    const setItem = failWrites()
+    const store = realStore()
+    store.saveSession(SESSION_A)
+    store.saveSession(SESSION_B)
+
+    setItem.mockRestore()
+    store.saveSession(SESSION_A)
+    store.clearSession('23456789MN')
+
+    expect(store.isMemoryOnly('ABCDEFGHJK')).toBe(false)
+    expect(store.isMemoryOnly('23456789MN')).toBe(false)
+  })
+
+  it('returns only a boolean, never session values', () => {
+    failWrites()
+    const store = realStore()
+    store.saveSession(SESSION_A)
+
+    expect(JSON.stringify(store.isMemoryOnly('ABCDEFGHJK'))).toBe('true')
+  })
+})
+
 describe('token confidentiality', () => {
   it('never writes to the console, whatever happens', () => {
     const expectQuietConsole = silenceAndWatchConsole()

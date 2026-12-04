@@ -35,6 +35,11 @@ export interface SessionStore {
   saveSession(session: ParticipantSession): SaveResult
   /** Forgets this game night's session (both in localStorage and in memory). */
   clearSession(shareCode: string): void
+  /**
+   * True if this game night's session is held only in memory, because its latest save could not
+   * be written to localStorage; it will not survive a reload. False when it is persisted or absent.
+   */
+  isMemoryOnly(shareCode: string): boolean
 }
 
 /** The localStorage key for a game night: the prefix and the normalized share code. */
@@ -106,6 +111,11 @@ export function createSessionStore(getStorage: () => Storage = () => window.loca
     removeQuietly(key)
   }
 
+  function isMemoryOnly(shareCode: string): boolean {
+    // Memory holds an entry exactly while the latest save of that session is failing to persist.
+    return memory.has(sessionKey(shareCode))
+  }
+
   function removeQuietly(key: string): void {
     try {
       getStorage().removeItem(key)
@@ -114,7 +124,7 @@ export function createSessionStore(getStorage: () => Storage = () => window.loca
     }
   }
 
-  return { loadSession, saveSession, clearSession }
+  return { loadSession, saveSession, clearSession, isMemoryOnly }
 }
 
 /** The app's session store, over window.localStorage. */
