@@ -1,17 +1,18 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, Navigate, useLocation, useParams } from 'react-router'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import { isApiError } from '../api/ApiError'
 import { apiErrorMessage } from '../api/errorMessages'
-import { gameNightQueryOptions } from '../api/queries'
+import { gameNightKeys, gameNightQueryOptions } from '../api/queries'
 import { parseShareCode } from '../api/shareCode'
-import { gameNightPath, isSessionNotSavedState } from '../app/gameNightNavigation'
+import { SESSION_NOT_SAVED_STATE, gameNightPath, isSessionNotSavedState } from '../app/gameNightNavigation'
+import { JoinThisGameNightForm, type JoinedSeat } from '../components/JoinThisGameNightForm'
 import { participantSessions } from '../session/participantSession'
 
 /**
  * A game night's page, at /g/:shareCode. For now: its title, its share code, and who you are in
- * it. A share code in another case is redirected to the canonical one; an invalid one is never
+ * it, or a form to join it. A share code in another case is redirected to the canonical one; an invalid one is never
  * sent to the server.
  */
 export function GameNightPage() {
@@ -35,9 +36,22 @@ export function GameNightPage() {
 
 function GameNight({ shareCode }: { readonly shareCode: string }) {
   const location = useLocation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   // Only the display name is kept; the token never reaches a component.
-  const [displayName] = useState(() => participantSessions.loadSession(shareCode)?.displayName ?? null)
+  const [displayName, setDisplayName] = useState(() => participantSessions.loadSession(shareCode)?.displayName ?? null)
   const query = useQuery(gameNightQueryOptions(shareCode))
+
+  /** Joined on this page (or adopted a seat saved meanwhile): show it, as if navigated here after joining. */
+  function handleJoined(seat: JoinedSeat) {
+    setDisplayName(seat.displayName)
+    // Same URL, so this page stays mounted; replacing the entry sets (or clears) the not-saved flag.
+    void navigate(gameNightPath(shareCode), {
+      replace: true,
+      state: seat.sessionNotSaved ? SESSION_NOT_SAVED_STATE : undefined,
+    })
+    void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+  }
 
   if (query.isPending) {
     return (
@@ -102,14 +116,29 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
           <p className="text-xs font-medium tracking-wide text-cream-400 uppercase">Share code</p>
           <p className="mt-1 font-display text-2xl font-semibold tracking-[0.2em] text-accent-300">{shareCode}</p>
         </div>
-        {displayName === null ? (
-          <p className="text-cream-300">You haven’t joined this game night yet.</p>
-        ) : (
-          <p className="text-cream-200">
-            You’re in as <strong className="font-semibold text-cream-50">{displayName}</strong>
-          </p>
-        )}
+        {/* A live region that stays mounted, so joining on this page is announced. */}
+        <div role="status">
+          {displayName === null ? (
+            <p className="text-cream-300">You haven’t joined this game night yet.</p>
+          ) : (
+            <p className="text-cream-200">
+              You’re in as <strong className="font-semibold text-cream-50">{displayName}</strong>
+            </p>
+          )}
+        </div>
       </div>
+
+      {displayName === null && (
+        <section
+          aria-labelledby="join-this-game-night-heading"
+          className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:max-w-md"
+        >
+          <h2 id="join-this-game-night-heading" className="mb-6 font-display text-2xl font-semibold text-cream-50">
+            Join this game night
+          </h2>
+          <JoinThisGameNightForm shareCode={shareCode} onJoined={handleJoined} />
+        </section>
+      )}
 
       {showNotSavedNotice && (
         <p role="status" className="max-w-md text-sm text-cream-400">
