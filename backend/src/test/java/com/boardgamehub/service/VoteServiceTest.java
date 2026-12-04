@@ -166,7 +166,9 @@ class VoteServiceTest {
         for (UUID option : Arrays.asList(UUID.randomUUID(), null)) {
             assertThatThrownBy(() -> voteService.castVote(alice.shareCode(), alice.token(), option))
                     .isExactlyInstanceOf(NotFoundException.class)
-                    .hasMessage("Game option not found");
+                    .hasMessage("Game option not found")
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_OPTION);
         }
         assertThat(votesIn(alice.shareCode())).isEmpty();
     }
@@ -179,7 +181,9 @@ class VoteServiceTest {
 
         assertThatThrownBy(() -> voteService.castVote(alice.shareCode(), alice.token(), otherNightOption))
                 .isExactlyInstanceOf(NotFoundException.class)
-                .hasMessage("Game option not found");
+                .hasMessage("Game option not found")
+                .extracting(e -> ((NotFoundException) e).resource())
+                .isEqualTo(NotFoundException.Resource.GAME_OPTION);
 
         assertThat(votesIn(alice.shareCode())).isEmpty();
         assertThat(votesIn(carol.shareCode())).isEmpty();
@@ -193,7 +197,9 @@ class VoteServiceTest {
         UUID otherNightOption = gameOptionService.addGameOption(carol.shareCode(), carol.token(), "Carcassonne").id();
 
         assertThatThrownBy(() -> voteService.castVote(alice.shareCode(), alice.token(), otherNightOption))
-                .isExactlyInstanceOf(NotFoundException.class);
+                .isExactlyInstanceOf(NotFoundException.class)
+                .extracting(e -> ((NotFoundException) e).resource())
+                .isEqualTo(NotFoundException.Resource.GAME_OPTION);
 
         assertThat(onlyVoteOf(alice)).containsEntry("game_option_id", catan);
     }
@@ -225,9 +231,13 @@ class VoteServiceTest {
     void unknownShareCode() {
         for (String shareCode : Arrays.asList(new ShareCodeGenerator().next(), " ", null)) {
             assertThatThrownBy(() -> voteService.castVote(shareCode, alice.token(), catan))
-                    .isInstanceOf(NotFoundException.class);
+                    .isInstanceOf(NotFoundException.class)
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
             assertThatThrownBy(() -> voteService.getMyVote(shareCode, alice.token()))
-                    .isInstanceOf(NotFoundException.class);
+                    .isInstanceOf(NotFoundException.class)
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
         }
         assertThat(votesIn(alice.shareCode())).isEmpty();
     }

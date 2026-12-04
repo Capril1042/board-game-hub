@@ -147,7 +147,9 @@ class GameNightServiceTest {
                 .isInstanceOfSatisfying(InvalidInputException.class,
                         e -> assertThat(e.field()).isEqualTo("displayName"));
         assertThatThrownBy(() -> gameNightService.addParticipant(new ShareCodeGenerator().next(), "Bob"))
-                .isInstanceOf(NotFoundException.class);
+                .isInstanceOf(NotFoundException.class)
+                .extracting(e -> ((NotFoundException) e).resource())
+                .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
         assertThat(participantIds(shareCode)).hasSize(1);
     }
 }

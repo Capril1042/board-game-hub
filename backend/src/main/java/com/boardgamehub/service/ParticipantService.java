@@ -43,7 +43,7 @@ public class ParticipantService {
     @Transactional
     public ParticipantSession join(String shareCode, String displayName) {
         String name = TextInput.require(displayName, "displayName", DISPLAY_NAME_MAX_LENGTH);
-        GameNight gameNight = findGameNight(shareCode);
+        GameNight gameNight = requireGameNight(shareCode);
 
         String token = ParticipantTokens.newToken();
         Participant participant = new Participant(gameNight, name, ParticipantTokens.hash(token));
@@ -76,7 +76,7 @@ public class ParticipantService {
      * caller cannot tell which case occurred.
      */
     Participant requireParticipant(String shareCode, String token) {
-        GameNight gameNight = findGameNight(shareCode);
+        GameNight gameNight = requireGameNight(shareCode);
         if (token == null || token.isBlank()) {
             throw new InvalidParticipantTokenException();
         }
@@ -85,12 +85,18 @@ public class ParticipantService {
                 .orElseThrow(InvalidParticipantTokenException::new);
     }
 
-    private GameNight findGameNight(String shareCode) {
+    /**
+     * Returns the game night with this share code, after normalizing it (trimmed and upper-cased).
+     * Checks no token, so callers use it only for data anyone with the share code may see.
+     *
+     * @throws NotFoundException if the share code is null, blank or unknown
+     */
+    GameNight requireGameNight(String shareCode) {
         String normalized = ShareCodeGenerator.normalize(shareCode);
         if (normalized == null || normalized.isEmpty()) {
-            throw new NotFoundException("Game night not found");
+            throw new NotFoundException(NotFoundException.Resource.GAME_NIGHT, "Game night not found");
         }
         return gameNights.findByShareCode(normalized)
-                .orElseThrow(() -> new NotFoundException("Game night not found"));
+                .orElseThrow(() -> new NotFoundException(NotFoundException.Resource.GAME_NIGHT, "Game night not found"));
     }
 }

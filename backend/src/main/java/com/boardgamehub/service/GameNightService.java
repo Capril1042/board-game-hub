@@ -20,7 +20,8 @@ import com.boardgamehub.repository.ParticipantRepository;
 import com.boardgamehub.repository.VoteRepository;
 
 /**
- * Creating game nights, adding participants to them, and assembling a game night's overview.
+ * Creating game nights, adding participants to them, and assembling a game night's overview: for a
+ * participant ({@link #getOverview}) or for anyone with the share code ({@link #getPublicOverview}).
  *
  * <p>Participants are always added through {@link ParticipantService#join}, so display-name
  * validation, token creation and hashing, and duplicate-name handling exist in one place.
@@ -119,6 +120,51 @@ public class GameNightService {
         Participant current = participantService.requireParticipant(shareCode, token);
         // Already loaded by requireParticipant's share-code lookup, so this does not query again.
         GameNight gameNight = current.getGameNight();
+
+        OverviewContents contents = assembleOverview(gameNight, current.getId());
+
+        return new GameNightOverview(gameNight.getId(), gameNight.getTitle(), gameNight.getShareCode(),
+                gameNight.getCreatedAt(), current.getId(), contents.currentVoteGameOptionId(),
+                contents.participants(), contents.gameOptions(), contents.totalVotes(), contents.winners());
+    }
+
+    /**
+     * Returns the public overview of the game night: anyone with the share code may see it, so no
+     * participant token is needed. It has no current participant or current vote, and leaves out the
+     * game night's internal id.
+     *
+     * <p>Runs four queries in one read-only transaction, however many participants, options and votes
+     * there are: the game night by share code, then the participants, the game options and the votes
+     * of the night. As in {@link #getOverview}, no lazy association is loaded.
+     *
+     * @throws NotFoundException if no game night has this share code
+     */
+    public PublicGameNightOverview getPublicOverview(String shareCode) {
+        GameNight gameNight = participantService.requireGameNight(shareCode);
+
+        OverviewContents contents = assembleOverview(gameNight, null);
+
+        return new PublicGameNightOverview(gameNight.getTitle(), gameNight.getShareCode(), gameNight.getCreatedAt(),
+                contents.participants(), contents.gameOptions(), contents.totalVotes(), contents.winners());
+    }
+
+    /** The parts of an overview that both {@link #getOverview} and {@link #getPublicOverview} show. */
+    private record OverviewContents(
+            List<ParticipantSummary> participants,
+            List<GameOptionSummary> gameOptions,
+            long totalVotes,
+            List<GameOptionSummary> winners,
+            UUID currentVoteGameOptionId) {
+    }
+
+    /**
+     * Loads the game night's participants, game options and votes (three queries) and computes the
+     * vote totals and winners.
+     *
+     * @param currentParticipantId the participant whose vote to report, or {@code null} for none; the
+     *        result's {@code currentVoteGameOptionId} is then {@code null}
+     */
+    private OverviewContents assembleOverview(GameNight gameNight, UUID currentParticipantId) {
         UUID gameNightId = gameNight.getId();
 
         List<Participant> nightParticipants = participants.findByGameNight_IdOrderByCreatedAtAscIdAsc(gameNightId);
@@ -132,7 +178,7 @@ public class GameNightService {
         for (Vote vote : nightVotes) {
             UUID optionId = vote.getGameOption().getId();
             voteTotals.merge(optionId, 1L, Long::sum);
-            if (vote.getParticipant().getId().equals(current.getId())) {
+            if (currentParticipantId != null && vote.getParticipant().getId().equals(currentParticipantId)) {
                 currentVote = optionId;
             }
         }
@@ -145,10 +191,8 @@ public class GameNightService {
         List<GameOptionSummary> winners = highest == 0 ? List.of()
                 : optionSummaries.stream().filter(option -> option.voteCount() == highest).toList();
 
-        return new GameNightOverview(gameNightId, gameNight.getTitle(), gameNight.getShareCode(),
-                gameNight.getCreatedAt(), current.getId(), currentVote,
-                nightParticipants.stream().map(ParticipantSummary::from).toList(),
-                optionSummaries, nightVotes.size(), winners);
+        return new OverviewContents(nightParticipants.stream().map(ParticipantSummary::from).toList(),
+                optionSummaries, nightVotes.size(), winners, currentVote);
     }
 
     private String unusedShareCode() {

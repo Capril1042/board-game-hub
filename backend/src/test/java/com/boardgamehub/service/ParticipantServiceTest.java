@@ -109,7 +109,9 @@ class ParticipantServiceTest {
     void unknownShareCode() {
         for (String unknown : new String[] {shareCodes.next(), " ", null}) {
             assertThatThrownBy(() -> participantService.join(unknown, "Alice"))
-                    .isInstanceOf(NotFoundException.class);
+                    .isInstanceOf(NotFoundException.class)
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
         }
     }
 

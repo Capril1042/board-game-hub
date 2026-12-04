@@ -25,9 +25,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * {@link GameNightService#getOverview}. A test-only Hibernate {@link StatementInspector} records the
- * SQL, so the query-count tests can prove there are no N+1 queries; it gives this class its own
- * application context.
+ * {@link GameNightService#getOverview} and {@link GameNightService#getPublicOverview}. A test-only
+ * Hibernate {@link StatementInspector} records the SQL, so the query-count tests can prove there are
+ * no N+1 queries; it gives this class its own application context.
  */
 @SpringBootTest(properties =
         "spring.jpa.properties.hibernate.session_factory.statement_inspector="
@@ -220,7 +220,9 @@ class GameNightOverviewTest {
     void unknownShareCode() {
         for (String shareCode : Arrays.asList(new ShareCodeGenerator().next(), "", "  ", null)) {
             assertThatThrownBy(() -> gameNightService.getOverview(shareCode, alice.token()))
-                    .isExactlyInstanceOf(NotFoundException.class);
+                    .isExactlyInstanceOf(NotFoundException.class)
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
         }
     }
 
@@ -287,6 +289,159 @@ class GameNightOverviewTest {
 
         assertThat(repeat).noneMatch(sql -> sql.startsWith("update"));
         assertThat(change).filteredOn(sql -> sql.startsWith("update vote")).hasSize(1);
+    }
+
+    // ---------------------------------------------------------------- public overview
+
+    @Test
+    @DisplayName("the public overview has the game night, participants, options with totals and the winner")
+    void publicOverview() {
+        voteService.castVote(alice.shareCode(), alice.token(), catan.id());
+        voteService.castVote(alice.shareCode(), bob.token(), catan.id());
+        voteService.castVote(alice.shareCode(), carol.token(), azul.id());
+
+        PublicGameNightOverview overview = gameNightService.getPublicOverview(alice.shareCode());
+
+        assertThat(overview.title()).isEqualTo("Friday games");
+        assertThat(overview.shareCode()).isEqualTo(alice.shareCode());
+        assertThat(overview.createdAt()).isNotNull();
+        assertThat(overview.participants()).extracting(ParticipantSummary::id)
+                .containsExactlyInAnyOrder(alice.participantId(), bob.participantId(), carol.participantId());
+        assertThat(overview.gameOptions()).extracting(GameOptionSummary::name, GameOptionSummary::addedByDisplayName,
+                        GameOptionSummary::voteCount)
+                .containsExactlyInAnyOrder(
+                        org.assertj.core.groups.Tuple.tuple("Catan", "Alice", 2L),
+                        org.assertj.core.groups.Tuple.tuple("Azul", "Bob", 1L),
+                        org.assertj.core.groups.Tuple.tuple("Root", "Alice", 0L));
+        assertThat(overview.totalVotes()).isEqualTo(3);
+        assertThat(overview.hasVotes()).isTrue();
+        assertThat(names(overview.winners())).containsExactly("Catan");
+    }
+
+    @Test
+    @DisplayName("the public overview shows the same shared data, in the same order, as a participant's overview")
+    void publicOverviewMatchesParticipantOverview() {
+        setCreatedAt("participant", carol.participantId(), 1);
+        setCreatedAt("participant", alice.participantId(), 2);
+        setCreatedAt("participant", bob.participantId(), 3);
+        setCreatedAt("game_option", root.id(), 1);
+        setCreatedAt("game_option", catan.id(), 2);
+        setCreatedAt("game_option", azul.id(), 3);
+        voteService.castVote(alice.shareCode(), alice.token(), azul.id());
+        voteService.castVote(alice.shareCode(), bob.token(), root.id());
+
+        PublicGameNightOverview open = gameNightService.getPublicOverview(alice.shareCode());
+        GameNightOverview forAlice = overviewFor(alice);
+
+        assertThat(open.participants()).extracting(ParticipantSummary::displayName)
+                .containsExactly("Carol", "Alice", "Bob");
+        assertThat(open.title()).isEqualTo(forAlice.title());
+        assertThat(open.shareCode()).isEqualTo(forAlice.shareCode());
+        assertThat(open.createdAt()).isEqualTo(forAlice.createdAt());
+        assertThat(open.participants()).isEqualTo(forAlice.participants());
+        assertThat(open.gameOptions()).isEqualTo(forAlice.gameOptions());
+        assertThat(open.totalVotes()).isEqualTo(forAlice.totalVotes());
+        assertThat(names(open.winners())).containsExactly("Root", "Azul");
+        assertThat(open.winners()).isEqualTo(forAlice.winners());
+    }
+
+    @Test
+    @DisplayName("with no votes yet, the public overview has every total 0 and no winner")
+    void publicOverviewNoVotesYet() {
+        PublicGameNightOverview overview = gameNightService.getPublicOverview(alice.shareCode());
+
+        assertThat(overview.gameOptions()).hasSize(3).allSatisfy(option -> assertThat(option.voteCount()).isZero());
+        assertThat(overview.totalVotes()).isZero();
+        assertThat(overview.hasVotes()).isFalse();
+        assertThat(overview.winners()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("the public overview has no current participant, current vote or game night id")
+    void publicOverviewHasNoCallerOrInternalId() {
+        assertThat(PublicGameNightOverview.class.getRecordComponents())
+                .extracting(java.lang.reflect.RecordComponent::getName)
+                .containsExactly("title", "shareCode", "createdAt", "participants", "gameOptions", "totalVotes",
+                        "winners");
+
+        voteService.castVote(alice.shareCode(), alice.token(), catan.id());
+        UUID gameNightId = jdbc.queryForObject("SELECT id FROM game_night WHERE share_code = ?", UUID.class,
+                alice.shareCode());
+
+        assertThat(gameNightService.getPublicOverview(alice.shareCode()).toString())
+                .doesNotContain(gameNightId.toString());
+    }
+
+    @Test
+    @DisplayName("the public overview exposes no participant tokens or token hashes")
+    void publicOverviewNoTokensExposed() {
+        voteService.castVote(alice.shareCode(), alice.token(), catan.id());
+
+        String text = gameNightService.getPublicOverview(alice.shareCode()).toString();
+
+        for (ParticipantSession participant : List.of(alice, bob, carol)) {
+            assertThat(text).doesNotContain(participant.token())
+                    .doesNotContain(ParticipantTokens.hash(participant.token()));
+        }
+    }
+
+    @Test
+    @DisplayName("the public overview accepts the share code in any case and with surrounding whitespace")
+    void publicOverviewNormalizedShareCode() {
+        PublicGameNightOverview overview = gameNightService.getPublicOverview(
+                "\t " + alice.shareCode().toLowerCase(Locale.ROOT) + "  ");
+
+        assertThat(overview.shareCode()).isEqualTo(alice.shareCode());
+        assertThat(overview.title()).isEqualTo("Friday games");
+    }
+
+    @Test
+    @DisplayName("an unknown, blank or null share code gives NotFoundException for the public overview")
+    void publicOverviewUnknownShareCode() {
+        for (String shareCode : Arrays.asList(new ShareCodeGenerator().next(), "", "  ", null)) {
+            assertThatThrownBy(() -> gameNightService.getPublicOverview(shareCode))
+                    .isExactlyInstanceOf(NotFoundException.class)
+                    .hasMessage("Game night not found")
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
+        }
+    }
+
+    @Test
+    @DisplayName("the public overview runs exactly four SELECTs: the game night, participants, options and votes")
+    void publicOverviewQueries() {
+        voteService.castVote(alice.shareCode(), alice.token(), catan.id());
+        voteService.castVote(alice.shareCode(), bob.token(), azul.id());
+
+        List<String> statements = recordStatements(() -> gameNightService.getPublicOverview(alice.shareCode()));
+
+        assertThat(statements).hasSize(4).allSatisfy(sql -> assertThat(sql).startsWith("select"));
+        assertThat(statements).filteredOn(sql -> sql.contains(" from game_night ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from participant ")).hasSize(1)
+                .allSatisfy(sql -> assertThat(sql).contains("game_night_id=?").doesNotContain("token_hash=?"));
+        assertThat(statements).filteredOn(sql -> sql.contains(" from game_option ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from vote ")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("the public overview's query count does not grow with participants, options and votes (no N+1)")
+    void publicOverviewNoNPlusOne() {
+        ParticipantSession small = gameNightService.createGameNight("Small night", "Solo");
+        int smallCount = recordStatements(() -> gameNightService.getPublicOverview(small.shareCode())).size();
+
+        for (int i = 0; i < 10; i++) {
+            ParticipantSession player = gameNightService.addParticipant(alice.shareCode(), "Player " + i);
+            GameOptionSummary option = gameOptionService.addGameOption(alice.shareCode(), player.token(), "Game " + i);
+            voteService.castVote(alice.shareCode(), player.token(), option.id());
+        }
+        List<String> largeStatements = recordStatements(() -> gameNightService.getPublicOverview(alice.shareCode()));
+        PublicGameNightOverview large = gameNightService.getPublicOverview(alice.shareCode());
+
+        assertThat(large.participants()).hasSize(13);
+        assertThat(large.gameOptions()).hasSize(13);
+        assertThat(large.totalVotes()).isEqualTo(10);
+        assertThat(smallCount).isEqualTo(4);
+        assertThat(largeStatements).hasSize(4);
     }
 
     /**

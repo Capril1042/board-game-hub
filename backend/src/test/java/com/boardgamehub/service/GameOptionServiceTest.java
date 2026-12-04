@@ -156,7 +156,9 @@ class GameOptionServiceTest {
     void unknownShareCode() {
         for (String shareCode : Arrays.asList(new ShareCodeGenerator().next(), " ", null)) {
             assertThatThrownBy(() -> gameOptionService.addGameOption(shareCode, alice.token(), "Catan"))
-                    .isInstanceOf(NotFoundException.class);
+                    .isInstanceOf(NotFoundException.class)
+                    .extracting(e -> ((NotFoundException) e).resource())
+                    .isEqualTo(NotFoundException.Resource.GAME_NIGHT);
         }
         assertThat(optionCount(alice.shareCode())).isZero();
     }

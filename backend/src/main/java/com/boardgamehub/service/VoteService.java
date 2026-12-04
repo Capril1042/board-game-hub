@@ -88,6 +88,6 @@ public class VoteService {
         Optional<GameOption> option = gameOptionId == null ? Optional.empty() : gameOptions.findById(gameOptionId);
         return option
                 .filter(found -> found.getGameNight().getId().equals(voter.getGameNight().getId()))
-                .orElseThrow(() -> new NotFoundException("Game option not found"));
+                .orElseThrow(() -> new NotFoundException(NotFoundException.Resource.GAME_OPTION, "Game option not found"));
     }
 }
