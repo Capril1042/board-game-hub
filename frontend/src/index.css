@@ -1,0 +1,86 @@
+@import 'tailwindcss';
+
+/*
+ * Board Game Hub design tokens: a modern game lounge.
+ * Midnight navy and warm charcoal surfaces, cream text, amber accents.
+ *
+ * Every token below becomes a Tailwind utility, e.g. bg-night-900, text-cream-100,
+ * text-accent, rounded-card, shadow-card, font-display.
+ */
+@theme {
+  /* Fonts (loaded in index.html) */
+  --font-display: 'Fraunces', ui-serif, Georgia, serif;
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+
+  /* Midnight navy: page and panel backgrounds */
+  --color-night-950: #0b1020;
+  --color-night-900: #111830;
+  --color-night-800: #18213d;
+  --color-night-700: #232d4d;
+  --color-night-600: #323d62;
+
+  /* Warm charcoal: cards and raised surfaces */
+  --color-charcoal-900: #1c1a19;
+  --color-charcoal-800: #262321;
+  --color-charcoal-700: #34302c;
+  --color-charcoal-600: #45403a;
+
+  /* Cream: typography */
+  --color-cream-50: #fdf8ee;
+  --color-cream-100: #f6eedd;
+  --color-cream-200: #e9dcc2;
+  --color-cream-300: #d6c7a8;
+  --color-cream-400: #bfb197;
+
+  /* Amber: accents, primary actions, winners */
+  --color-accent-200: #fbdc9f;
+  --color-accent-300: #f8c86b;
+  --color-accent-400: #f5b544;
+  --color-accent-500: #e89a1c;
+  --color-accent-600: #c27a10;
+
+  /* Feedback */
+  --color-danger-300: #f4a59b;
+  --color-danger-400: #f0857a;
+  --color-success-400: #7fcf9f;
+
+  /* Shape and depth */
+  --radius-card: 1.25rem;
+  --radius-pill: 999px;
+  --shadow-card:
+    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.3),
+    0 16px 36px -16px rgb(0 0 0 / 0.65);
+  --shadow-glow: 0 0 0 1px rgb(245 181 68 / 0.45), 0 10px 30px -10px rgb(245 181 68 / 0.45);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: var(--color-night-950);
+    /* A warm lamp glow over the table, fading into midnight. */
+    background-image:
+      radial-gradient(60rem 36rem at 50% -12rem, rgb(245 181 68 / 0.1), transparent 70%),
+      radial-gradient(48rem 40rem at 100% 100%, rgb(52 48 44 / 0.55), transparent 70%),
+      linear-gradient(180deg, var(--color-night-900), var(--color-night-950) 60%);
+    background-attachment: fixed;
+    color: var(--color-cream-100);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent-400);
+    outline-offset: 3px;
+  }
+
+  ::selection {
+    background-color: rgb(245 181 68 / 0.35);
+    color: var(--color-cream-50);
+  }
+}
