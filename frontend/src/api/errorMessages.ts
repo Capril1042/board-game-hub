@@ -1,0 +1,48 @@
+import { isApiError } from './ApiError'
+import type { TextValidationResult } from './validation'
+
+/**
+ * User-facing text for failures. Chosen from an ApiError's `code` only, never from its `detail`
+ * (which is written for developers and comes from the server).
+ */
+
+const GENERIC = 'Something went wrong. Please try again.'
+const SERVER_TROUBLE = 'Something went wrong on our side. Please try again in a moment.'
+
+const MESSAGES: Readonly<Record<string, string>> = {
+  INVALID_INPUT: 'Something in the form isn’t quite right. Check it and try again.',
+  DISPLAY_NAME_TAKEN: 'Someone in this game night already uses that name. Pick another one.',
+  GAME_NIGHT_NOT_FOUND: 'We couldn’t find a game night with that code.',
+  INVALID_SHARE_CODE: 'That share code doesn’t look right.',
+  NETWORK_ERROR: 'We couldn’t reach the server. Check your connection and try again.',
+  SHARE_CODE_TAKEN: SERVER_TROUBLE,
+  INTERNAL_ERROR: SERVER_TROUBLE,
+  UNEXPECTED_RESPONSE: SERVER_TROUBLE,
+}
+
+/** A message for any error thrown by an API call. Unknown codes and non-API errors get a generic one. */
+export function apiErrorMessage(error: unknown): string {
+  if (!isApiError(error)) {
+    return GENERIC
+  }
+  return Object.hasOwn(MESSAGES, error.code) ? (MESSAGES[error.code] ?? GENERIC) : GENERIC
+}
+
+/** The text fields validated before a request. */
+export type TextFieldName = 'title' | 'displayName'
+
+const REQUIRED_MESSAGES: Readonly<Record<TextFieldName, string>> = {
+  title: 'Give your game night a title.',
+  displayName: 'Enter the name your friends will see.',
+}
+
+/** A message for a failed client-side check of a text field. */
+export function validationMessage(
+  field: TextFieldName,
+  result: Exclude<TextValidationResult, { ok: true }>,
+): string {
+  if (result.error === 'required') {
+    return REQUIRED_MESSAGES[field]
+  }
+  return `Keep it to ${String(result.maxLength)} characters or fewer.`
+}

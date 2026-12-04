@@ -1,5 +1,6 @@
 import type { RouteObject } from 'react-router'
 
+import { GameNightPage } from '../pages/GameNightPage'
 import { HomePage } from '../pages/HomePage'
 import { NotFoundPage } from '../pages/NotFoundPage'
 import { AppLayout } from './AppLayout'
@@ -11,6 +12,7 @@ export const routes: RouteObject[] = [
     element: <AppLayout />,
     children: [
       { index: true, element: <HomePage /> },
+      { path: 'g/:shareCode', element: <GameNightPage /> },
       { path: '*', element: <NotFoundPage /> },
     ],
   },

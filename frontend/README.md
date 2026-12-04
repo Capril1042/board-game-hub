@@ -16,8 +16,9 @@ React + TypeScript + Vite, styled with Tailwind CSS v4.
 
 ```
 src/
-  app/      providers, routes, layout, TanStack Query client
-  pages/    route pages
-  test/     test setup and helpers
-  index.css Tailwind import and design tokens (@theme)
+  app/        providers, routes, layout, TanStack Query client
+  components/ shared UI components (form fields, forms)
+  pages/      route pages
+  test/       test setup and helpers
+  index.css   Tailwind import and design tokens (@theme)
 ```
