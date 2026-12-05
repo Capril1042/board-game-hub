@@ -10,9 +10,11 @@ import { validateDisplayName, validateTitle } from '../api/validation'
 import { SESSION_NOT_SAVED_STATE, gameNightPath } from '../app/gameNightNavigation'
 import { TextField } from './TextField'
 
-type FieldErrors = Partial<Record<TextFieldName, string>>
+type CreateFormField = Extract<TextFieldName, 'title' | 'displayName'>
 
-const SERVER_FIELD_MESSAGES: Readonly<Record<TextFieldName, string>> = {
+type FieldErrors = Partial<Record<CreateFormField, string>>
+
+const SERVER_FIELD_MESSAGES: Readonly<Record<CreateFormField, string>> = {
   title: 'That title wasn’t accepted. Check it and try again.',
   displayName: 'That name wasn’t accepted. Check it and try again.',
 }
@@ -67,7 +69,7 @@ export function CreateGameNightForm() {
     mutation.mutate({ title: titleResult.value, displayName: displayNameResult.value })
   }
 
-  function errorFor(field: TextFieldName): string | undefined {
+  function errorFor(field: CreateFormField): string | undefined {
     return fieldErrors[field] ?? (serverFieldError === field ? SERVER_FIELD_MESSAGES[field] : undefined)
   }
 
@@ -75,7 +77,7 @@ export function CreateGameNightForm() {
    * Clears a field's error once it is edited: its client-side error and, if the server's
    * INVALID_INPUT named this field, that error too. The other field's errors are left alone.
    */
-  function clearFieldError(field: TextFieldName) {
+  function clearFieldError(field: CreateFormField) {
     setFieldErrors((errors) => ({ ...errors, [field]: undefined }))
     if (serverFieldError === field) {
       // The server error names only this field, so dropping the failed result affects no other.
@@ -130,7 +132,7 @@ export function CreateGameNightForm() {
 }
 
 /** The form field a server-side INVALID_INPUT points at, if it is one of this form's fields. */
-function serverFieldErrorOf(error: unknown): TextFieldName | null {
+function serverFieldErrorOf(error: unknown): CreateFormField | null {
   if (isApiError(error) && error.code === 'INVALID_INPUT' && (error.field === 'title' || error.field === 'displayName')) {
     return error.field
   }

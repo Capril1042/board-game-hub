@@ -8,10 +8,14 @@ import { trimInput, type TextValidationResult } from './validation'
 
 const GENERIC = 'Something went wrong. Please try again.'
 const SERVER_TROUBLE = 'Something went wrong on our side. Please try again in a moment.'
+const REJOIN = 'Join this game night again to continue.'
 
 const MESSAGES: Readonly<Record<string, string>> = {
   INVALID_INPUT: 'Something in the form isn’t quite right. Check it and try again.',
   DISPLAY_NAME_TAKEN: 'Someone in this game night already uses that name. Pick another one.',
+  GAME_OPTION_NAME_TAKEN: 'That game is already on the list.',
+  INVALID_PARTICIPANT_TOKEN: REJOIN,
+  NO_PARTICIPANT_SESSION: REJOIN,
   GAME_NIGHT_NOT_FOUND: 'We couldn’t find a game night with that code.',
   INVALID_SHARE_CODE: 'That share code doesn’t look right.',
   NETWORK_ERROR: 'We couldn’t reach the server. Check your connection and try again.',
@@ -29,11 +33,12 @@ export function apiErrorMessage(error: unknown): string {
 }
 
 /** The text fields validated before a request. */
-export type TextFieldName = 'title' | 'displayName'
+export type TextFieldName = 'title' | 'displayName' | 'gameName'
 
 const REQUIRED_MESSAGES: Readonly<Record<TextFieldName, string>> = {
   title: 'Give your game night a title.',
   displayName: 'Enter the name your friends will see.',
+  gameName: 'Enter a game name.',
 }
 
 /** A message for a failed client-side check of a text field. */

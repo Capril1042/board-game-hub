@@ -14,6 +14,9 @@ describe('apiErrorMessage', () => {
   it.each([
     ['INVALID_INPUT', 'Something in the form isn’t quite right. Check it and try again.'],
     ['DISPLAY_NAME_TAKEN', 'Someone in this game night already uses that name. Pick another one.'],
+    ['GAME_OPTION_NAME_TAKEN', 'That game is already on the list.'],
+    ['INVALID_PARTICIPANT_TOKEN', 'Join this game night again to continue.'],
+    ['NO_PARTICIPANT_SESSION', 'Join this game night again to continue.'],
     ['GAME_NIGHT_NOT_FOUND', 'We couldn’t find a game night with that code.'],
     ['INVALID_SHARE_CODE', 'That share code doesn’t look right.'],
     ['NETWORK_ERROR', 'We couldn’t reach the server. Check your connection and try again.'],
@@ -43,6 +46,16 @@ describe('validationMessage', () => {
     expect(validationMessage('title', { ok: false, error: 'required' })).toBe('Give your game night a title.')
     expect(validationMessage('displayName', { ok: false, error: 'required' })).toBe(
       'Enter the name your friends will see.',
+    )
+  })
+
+  it('asks for a missing game name', () => {
+    expect(validationMessage('gameName', { ok: false, error: 'required' })).toBe('Enter a game name.')
+  })
+
+  it('states the game name limit for one that is too long', () => {
+    expect(validationMessage('gameName', { ok: false, error: 'tooLong', maxLength: 100 })).toBe(
+      'Keep it to 100 characters or fewer.',
     )
   })
 
