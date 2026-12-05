@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import type { GameOption } from '../api/types'
@@ -12,9 +13,9 @@ function option(name: string, voteCount: number, addedByDisplayName = 'Sam'): Ga
 const players = [{ id: 'p-Sam', displayName: 'Sam', joinedAt: '2026-12-04T18:00:00Z' }]
 
 /** Renders the list with standings from describeResults; `winners` is the API's, never computed here. */
-function renderList(gameOptions: GameOption[], totalVotes: number, winners: GameOption[]) {
+function renderList(gameOptions: GameOption[], totalVotes: number, winners: GameOption[], footer?: ReactNode) {
   const results = describeResults({ participants: players, gameOptions, totalVotes, winners })
-  return render(<GameOptionList gameOptions={gameOptions} results={results} />)
+  return render(<GameOptionList gameOptions={gameOptions} results={results} footer={footer} />)
 }
 
 function card() {
@@ -140,5 +141,50 @@ describe('GameOptionList', () => {
     expect(card().getByText(longGame)).toHaveClass('break-words')
     expect(card().getByText(`Added by ${longName}`)).toHaveClass('break-words')
     expect(card().getByText(longGame).parentElement).toHaveClass('min-w-0')
+  })
+
+  describe('footer', () => {
+    function follows(first: Element, second: Element): boolean {
+      return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    }
+
+    it('is rendered inside the Games card, after the list', () => {
+      renderList([option('Catan', 0)], 0, [], <p>Footer content</p>)
+
+      const footer = card().getByText('Footer content')
+      expect(screen.getByRole('region', { name: 'Games' })).toContainElement(footer)
+      expect(follows(card().getByRole('list'), footer)).toBe(true)
+    })
+
+    it('is rendered inside the Games card, after the empty state', () => {
+      renderList([], 0, [], <p>Footer content</p>)
+
+      const footer = card().getByText('Footer content')
+      expect(card().getByText('Games added to this game night will show up here.')).toBeInTheDocument()
+      expect(follows(card().getByText('Games added to this game night will show up here.'), footer)).toBe(true)
+    })
+
+    it('sits below a separator', () => {
+      renderList([option('Catan', 0)], 0, [], <p>Footer content</p>)
+
+      expect(card().getByText('Footer content').parentElement).toHaveClass('border-t')
+    })
+
+    it('adds nothing to the card without a footer', () => {
+      const { container: withList } = renderList([option('Catan', 0)], 0, [])
+      const section = withList.querySelector('section')
+
+      // Heading row and list only: no separator or footer wrapper.
+      expect(section?.children).toHaveLength(2)
+      expect(section?.querySelector('.border-t')).toBeNull()
+    })
+
+    it('adds nothing to the empty state without a footer', () => {
+      const { container } = renderList([], 0, [])
+      const section = container.querySelector('section')
+
+      // Heading row and empty state only.
+      expect(section?.children).toHaveLength(2)
+    })
   })
 })

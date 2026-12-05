@@ -6,8 +6,9 @@ import { isApiError } from '../api/ApiError'
 import { apiErrorMessage } from '../api/errorMessages'
 import { gameNightKeys, gameNightQueryOptions } from '../api/queries'
 import { parseShareCode } from '../api/shareCode'
-import type { Uuid } from '../api/types'
+import type { GameOption, Uuid } from '../api/types'
 import { SESSION_NOT_SAVED_STATE, gameNightPath, isSessionNotSavedState } from '../app/gameNightNavigation'
+import { AddGameForm } from '../components/AddGameForm'
 import { GameOptionList } from '../components/GameOptionList'
 import { JoinThisGameNightForm, type JoinedSeat } from '../components/JoinThisGameNightForm'
 import { ParticipantList } from '../components/ParticipantList'
@@ -54,12 +55,15 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
     // Copy the two shown fields only; the token never reaches component state.
     return saved === null ? null : { participantId: saved.participantId, displayName: saved.displayName }
   })
+  /** The seat was dropped because adding a game found it no longer valid; cleared by joining again. */
+  const [seatLost, setSeatLost] = useState(false)
   const queryOptions = gameNightQueryOptions(shareCode)
   const query = useQuery(queryOptions)
 
   /** Joined on this page (or adopted a seat saved meanwhile): show it, as if navigated here after joining. */
   function handleJoined(joined: JoinedSeat) {
     setSeat({ participantId: joined.participantId, displayName: joined.displayName })
+    setSeatLost(false)
     if (joined.isNewJoin) {
       // Show the new player (and "(you)") at once. Only the participant list changes; the refetch
       // below replaces this with the server's data, including the real joinedAt.
@@ -77,6 +81,32 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
       state: joined.sessionNotSaved ? SESSION_NOT_SAVED_STATE : undefined,
     })
     void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+  }
+
+  /** The server added a game: show it at once, then let the refetch replace it with the server's data. */
+  function handleGameAdded(option: GameOption) {
+    queryClient.setQueryData(queryOptions.queryKey, (current) => {
+      if (current === undefined || current.gameOptions.some((existing) => existing.id === option.id)) {
+        return current
+      }
+      // A new game has no votes, so totals and leaders are unchanged; only the list grows.
+      return { ...current, gameOptions: [...current.gameOptions, option] }
+    })
+    void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+  }
+
+  /** The list is out of date (the name was already taken): refetch it so the existing game shows. */
+  function handleListStale() {
+    void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+  }
+
+  /**
+   * The saved seat is no longer valid. The API layer has already cleared a rejected session (or
+   * none was saved), so the page drops its copy and offers to join again.
+   */
+  function handleSeatLost() {
+    setSeat(null)
+    setSeatLost(true)
   }
 
   if (query.isPending) {
@@ -169,6 +199,14 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
               <h2 id="join-this-game-night-heading" className="mb-6 font-display text-2xl font-semibold text-cream-50">
                 Join this game night
               </h2>
+              {seatLost && (
+                <p
+                  role="alert"
+                  className="mb-6 rounded-xl border border-accent-400/30 bg-accent-400/10 px-4 py-3 text-sm text-accent-200"
+                >
+                  Your seat on this device is no longer valid. Join again to add games.
+                </p>
+              )}
               <JoinThisGameNightForm shareCode={shareCode} onJoined={handleJoined} />
             </section>
           )}
@@ -184,7 +222,22 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
           <ResultsSummary results={results} />
         </div>
         <div className="lg:col-start-1 lg:row-start-2">
-          <GameOptionList gameOptions={gameNight.gameOptions} results={results} />
+          <GameOptionList
+            gameOptions={gameNight.gameOptions}
+            results={results}
+            footer={
+              seat === null ? (
+                <p className="text-sm text-cream-400">Join this game night to add games.</p>
+              ) : (
+                <AddGameForm
+                  shareCode={shareCode}
+                  onAdded={handleGameAdded}
+                  onSeatLost={handleSeatLost}
+                  onListStale={handleListStale}
+                />
+              )
+            }
+          />
         </div>
         <div className="lg:col-start-2 lg:row-start-2">
           <ParticipantList participants={gameNight.participants} currentParticipantId={seat?.participantId ?? null} />

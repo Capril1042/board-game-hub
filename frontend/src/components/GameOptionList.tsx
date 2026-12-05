@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
 
 import type { GameOption } from '../api/types'
 import { voteShare, votesLabel, type GameNightResults } from '../gameNight/results'
@@ -8,13 +8,18 @@ interface GameOptionListProps {
   readonly gameOptions: readonly GameOption[]
   /** The current standings, from describeResults: which options are leading or tied. */
   readonly results: GameNightResults
+  /**
+   * Shown at the bottom of the card, after the list or the empty state, below a separator (for
+   * example the add-game form). Nothing extra is rendered without it.
+   */
+  readonly footer?: ReactNode
 }
 
 /**
  * The game night's game options with their votes. Leaders are marked with a text label
  * ("Leading", or "Tied" in a tie) as well as amber, so colour is never the only cue.
  */
-export function GameOptionList({ gameOptions, results }: GameOptionListProps) {
+export function GameOptionList({ gameOptions, results, footer }: GameOptionListProps) {
   const headingId = useId()
   const leadLabel = results.kind === 'leader' ? 'Leading' : results.kind === 'tie' ? 'Tied' : null
   const leaderIds = new Set(results.winners.map((winner) => winner.id))
@@ -73,6 +78,8 @@ export function GameOptionList({ gameOptions, results }: GameOptionListProps) {
           })}
         </ul>
       )}
+
+      {footer !== undefined && <div className="mt-6 border-t border-white/5 pt-6">{footer}</div>}
     </section>
   )
 }
