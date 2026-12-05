@@ -1,9 +1,11 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PARTICIPANT_TOKEN_HEADER } from '../api/client'
-import { sessionKey } from '../session/participantSession'
+import type { GameNightOverview } from '../api/types'
+import { participantSessions, sessionKey } from '../session/participantSession'
 import { jsonResponse, mockFetch, onlyCall, problemResponse } from '../test/fetchMock'
+import { buildOverview, makeGameOption, makeParticipant } from '../test/overviewFixtures'
 import { renderRoute } from '../test/renderRoute'
 
 const SHARE_CODE = 'ABCDEFGHJK'
@@ -19,11 +21,25 @@ const overview = {
   winners: [],
 }
 
-function saveSession(displayName = 'Sam') {
-  localStorage.setItem(
-    sessionKey(SHARE_CODE),
-    JSON.stringify({ participantId: '11111111-1111-4111-8111-111111111111', displayName, token: TOKEN }),
-  )
+const SAVED_PARTICIPANT_ID = '11111111-1111-4111-8111-111111111111'
+
+afterEach(() => {
+  // setup.ts empties localStorage; a session kept in memory must not leak into the next test.
+  participantSessions.clearSession(SHARE_CODE)
+})
+
+function saveSession(displayName = 'Sam', participantId = SAVED_PARTICIPANT_ID) {
+  localStorage.setItem(sessionKey(SHARE_CODE), JSON.stringify({ participantId, displayName, token: TOKEN }))
+}
+
+/** Saves a session the way the app does when localStorage refuses writes: in memory only. */
+function saveMemoryOnlySession(displayName = 'Sam') {
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('Quota exceeded', 'QuotaExceededError')
+  })
+  participantSessions.saveSession({ shareCode: SHARE_CODE, participantId: SAVED_PARTICIPANT_ID, displayName, token: TOKEN })
+  setItem.mockRestore()
+  expect(participantSessions.isMemoryOnly(SHARE_CODE)).toBe(true)
 }
 
 const NOT_SAVED_NOTICE = /won’t survive a page reload/i
@@ -56,13 +72,35 @@ describe('game night page', () => {
     expect(screen.queryByText(/you’re in as/i)).not.toBeInTheDocument()
   })
 
-  it('shows the not-saved notice when navigated to with the flag and the session is present', async () => {
-    saveSession()
+  it('shows the not-saved notice when navigated to with the flag and the session is kept in memory', async () => {
+    saveMemoryOnlySession()
     mockFetch().mockResolvedValue(jsonResponse(overview))
 
     renderRoute({ pathname: `/g/${SHARE_CODE}`, state: { sessionNotSaved: true } })
 
     expect(await screen.findByText(NOT_SAVED_NOTICE)).toBeInTheDocument()
+    expect(screen.getByText(/you’re in as/i)).toHaveTextContent('You’re in as Sam')
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+  })
+
+  it('shows no notice for a stale flag when the session is persisted', async () => {
+    saveSession()
+    mockFetch().mockResolvedValue(jsonResponse(overview))
+
+    renderRoute({ pathname: `/g/${SHARE_CODE}`, state: { sessionNotSaved: true } })
+
+    expect(await screen.findByText(/you’re in as/i)).toBeInTheDocument()
+    expect(screen.queryByText(NOT_SAVED_NOTICE)).not.toBeInTheDocument()
+  })
+
+  it('shows no notice for a memory-only session reached without the flag', async () => {
+    saveMemoryOnlySession()
+    mockFetch().mockResolvedValue(jsonResponse(overview))
+
+    renderRoute(`/g/${SHARE_CODE}`)
+
+    expect(await screen.findByText(/you’re in as/i)).toBeInTheDocument()
+    expect(screen.queryByText(NOT_SAVED_NOTICE)).not.toBeInTheDocument()
   })
 
   it('hides the notice after a reload, when the in-memory session is gone', async () => {
@@ -133,5 +171,174 @@ describe('game night page', () => {
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
+  })
+})
+
+// ----- Dashboard -----
+
+const sam = makeParticipant('Sam', { id: SAVED_PARTICIPANT_ID, minute: 0 })
+const alex = makeParticipant('Alex', { minute: 1 })
+const robin = makeParticipant('Robin', { minute: 2 })
+
+function region(name: string) {
+  return within(screen.getByRole('region', { name }))
+}
+
+function listItems(name: string): string[] {
+  return within(region(name).getByRole('list'))
+    .getAllByRole('listitem')
+    .map((item) => item.textContent)
+}
+
+function gameNames(): string[] {
+  return within(region('Games').getByRole('list'))
+    .getAllByRole('listitem')
+    .map((item) => item.querySelector('p')?.textContent ?? '')
+}
+
+async function openDashboard(data: GameNightOverview) {
+  mockFetch().mockResolvedValue(jsonResponse(data))
+  const result = renderRoute(`/g/${SHARE_CODE}`)
+  await screen.findByRole('heading', { level: 1, name: data.title })
+  return result
+}
+
+describe('game night dashboard', () => {
+  const filled = buildOverview({
+    participants: [sam, alex, robin],
+    // API order, which is not vote order.
+    gameOptions: [makeGameOption('Azul', 1, alex), makeGameOption('Catan', 2, sam), makeGameOption('Root', 0, robin)],
+  })
+
+  it('shows results, games and players from the API, in its order', async () => {
+    saveSession()
+    await openDashboard(filled)
+
+    expect(screen.getByText(SHARE_CODE)).toBeInTheDocument()
+    expect(region('Results').getByText('Leading')).toBeInTheDocument()
+    expect(region('Results').getByText('Catan')).toBeInTheDocument()
+    expect(region('Results').getByText('3 of 3 have voted')).toBeInTheDocument()
+    expect(region('Games').getByText('3 games')).toBeInTheDocument()
+    expect(gameNames()).toEqual(['Azul', 'Catan', 'Root'])
+    expect(region('Games').getByText('Added by Alex')).toBeInTheDocument()
+    expect(region('Players').getByText('3 players')).toBeInTheDocument()
+    expect(listItems('Players')).toEqual(['Sam (you)', 'Alex', 'Robin'])
+  })
+
+  it('places the seat first, then Results, Games and Players, in the DOM (the mobile order)', async () => {
+    saveSession()
+    await openDashboard(filled)
+
+    const order = [
+      screen.getByText(/you’re in as/i),
+      screen.getByRole('region', { name: 'Results' }),
+      screen.getByRole('region', { name: 'Games' }),
+      screen.getByRole('region', { name: 'Players' }),
+    ]
+    for (let i = 1; i < order.length; i++) {
+      const previous = order[i - 1]
+      const current = order[i]
+      if (previous === undefined || current === undefined) {
+        throw new Error('missing element')
+      }
+      expect(previous.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it('places the join card before the results when there is no seat', async () => {
+    await openDashboard(filled)
+
+    const joinCard = screen.getByRole('region', { name: 'Join this game night' })
+    const results = screen.getByRole('region', { name: 'Results' })
+    expect(joinCard.compareDocumentPosition(results) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it.each([
+    ['no games', buildOverview({ participants: [sam] }), 'No games on the table yet.'],
+    ['no votes', buildOverview({ participants: [sam], gameOptions: [makeGameOption('Catan', 0, sam)] }), 'No votes yet.'],
+    [
+      'a leader',
+      buildOverview({ participants: [sam, alex], gameOptions: [makeGameOption('Catan', 2, sam), makeGameOption('Azul', 0, sam)] }),
+      'Leading',
+    ],
+    [
+      'a tie',
+      buildOverview({
+        participants: [sam, alex, robin],
+        gameOptions: [makeGameOption('Catan', 1, sam), makeGameOption('Azul', 1, alex), makeGameOption('Root', 0, robin)],
+      }),
+      'Tied for the lead',
+    ],
+  ])('shows the results for %s', async (_case, data, text) => {
+    await openDashboard(data)
+
+    expect(region('Results').getByText(text)).toBeInTheDocument()
+  })
+
+  it('labels every tied game in the Games list, in API order', async () => {
+    await openDashboard(
+      buildOverview({
+        participants: [sam, alex, robin],
+        gameOptions: [makeGameOption('Catan', 1, sam), makeGameOption('Azul', 0, alex), makeGameOption('Root', 1, robin)],
+      }),
+    )
+
+    expect(within(region('Results').getByRole('list')).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Catan',
+      'Root',
+    ])
+    expect(region('Games').getAllByText('Tied')).toHaveLength(2)
+    expect(region('Results').getByText('1 vote each')).toBeInTheDocument()
+  })
+
+  it('marks "(you)" by the saved participant id, not the display name', async () => {
+    // The saved name is Sam, but the saved id belongs to Alex: the id decides.
+    saveSession('Sam', alex.id)
+    await openDashboard(filled)
+
+    expect(listItems('Players')).toEqual(['Sam', 'Alex (you)', 'Robin'])
+  })
+
+  it('marks nobody without a saved session', async () => {
+    await openDashboard(filled)
+
+    expect(region('Players').queryByText(/\(you\)/)).not.toBeInTheDocument()
+    expect(listItems('Players')).toEqual(['Sam', 'Alex', 'Robin'])
+  })
+
+  it('keeps the token out of the page and its requests with a full dashboard', async () => {
+    saveSession()
+    const fetchMock = mockFetch()
+    fetchMock.mockResolvedValue(jsonResponse(filled))
+
+    renderRoute(`/g/${SHARE_CODE}`)
+
+    expect(await screen.findByRole('region', { name: 'Players' })).toBeInTheDocument()
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+    expect(new Headers(onlyCall(fetchMock).init.headers).has(PARTICIPANT_TOKEN_HEADER)).toBe(false)
+  })
+
+  it.each([
+    ['loading', () => new Promise<Response>(() => undefined), 'Loading game night…'],
+    ['not found', () => Promise.resolve(problemResponse(404, { code: 'GAME_NIGHT_NOT_FOUND' })), 'No game night with that code'],
+    ['a server error', () => Promise.resolve(problemResponse(500, { code: 'INTERNAL_ERROR' })), 'We couldn’t load this game night'],
+  ])('shows no dashboard while %s', async (_case, respond, text) => {
+    mockFetch().mockImplementation(respond)
+
+    renderRoute(`/g/${SHARE_CODE}`)
+
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    for (const name of ['Results', 'Games', 'Players']) {
+      expect(screen.queryByRole('region', { name })).not.toBeInTheDocument()
+    }
+  })
+
+  it('shows no dashboard for an invalid share code', async () => {
+    mockFetch()
+
+    renderRoute('/g/not-a-code')
+
+    expect(await screen.findByRole('heading', { name: 'That link doesn’t look right' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Results' })).not.toBeInTheDocument()
   })
 })

@@ -6,14 +6,19 @@ import { isApiError } from '../api/ApiError'
 import { apiErrorMessage } from '../api/errorMessages'
 import { gameNightKeys, gameNightQueryOptions } from '../api/queries'
 import { parseShareCode } from '../api/shareCode'
+import type { Uuid } from '../api/types'
 import { SESSION_NOT_SAVED_STATE, gameNightPath, isSessionNotSavedState } from '../app/gameNightNavigation'
+import { GameOptionList } from '../components/GameOptionList'
 import { JoinThisGameNightForm, type JoinedSeat } from '../components/JoinThisGameNightForm'
+import { ParticipantList } from '../components/ParticipantList'
+import { ResultsSummary } from '../components/ResultsSummary'
+import { describeResults } from '../gameNight/results'
 import { participantSessions } from '../session/participantSession'
 
 /**
- * A game night's page, at /g/:shareCode. For now: its title, its share code, and who you are in
- * it, or a form to join it. A share code in another case is redirected to the canonical one; an invalid one is never
- * sent to the server.
+ * A game night's page, at /g/:shareCode: its title, your seat (or a form to join), the current
+ * results, its games and its players. A share code in another case is redirected to the canonical
+ * one; an invalid one is never sent to the server.
  */
 export function GameNightPage() {
   const { shareCode: rawCode = '' } = useParams()
@@ -34,21 +39,42 @@ export function GameNightPage() {
   return <GameNight key={shareCode} shareCode={shareCode} />
 }
 
+/** This browser's seat in the game night. Never the token: only what the page shows. */
+interface Seat {
+  readonly participantId: Uuid
+  readonly displayName: string
+}
+
 function GameNight({ shareCode }: { readonly shareCode: string }) {
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  // Only the display name is kept; the token never reaches a component.
-  const [displayName, setDisplayName] = useState(() => participantSessions.loadSession(shareCode)?.displayName ?? null)
-  const query = useQuery(gameNightQueryOptions(shareCode))
+  const [seat, setSeat] = useState<Seat | null>(() => {
+    const saved = participantSessions.loadSession(shareCode)
+    // Copy the two shown fields only; the token never reaches component state.
+    return saved === null ? null : { participantId: saved.participantId, displayName: saved.displayName }
+  })
+  const queryOptions = gameNightQueryOptions(shareCode)
+  const query = useQuery(queryOptions)
 
   /** Joined on this page (or adopted a seat saved meanwhile): show it, as if navigated here after joining. */
-  function handleJoined(seat: JoinedSeat) {
-    setDisplayName(seat.displayName)
+  function handleJoined(joined: JoinedSeat) {
+    setSeat({ participantId: joined.participantId, displayName: joined.displayName })
+    if (joined.isNewJoin) {
+      // Show the new player (and "(you)") at once. Only the participant list changes; the refetch
+      // below replaces this with the server's data, including the real joinedAt.
+      queryClient.setQueryData(queryOptions.queryKey, (current) => {
+        if (current === undefined || current.participants.some((participant) => participant.id === joined.participantId)) {
+          return current
+        }
+        const newcomer = { id: joined.participantId, displayName: joined.displayName, joinedAt: new Date().toISOString() }
+        return { ...current, participants: [...current.participants, newcomer] }
+      })
+    }
     // Same URL, so this page stays mounted; replacing the entry sets (or clears) the not-saved flag.
     void navigate(gameNightPath(shareCode), {
       replace: true,
-      state: seat.sessionNotSaved ? SESSION_NOT_SAVED_STATE : undefined,
+      state: joined.sessionNotSaved ? SESSION_NOT_SAVED_STATE : undefined,
     })
     void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
   }
@@ -96,9 +122,12 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
   }
 
   const gameNight = query.data
-  // The flag only means something while this page still has the in-memory session; after a
-  // reload the history state may survive, but the session does not.
-  const showNotSavedNotice = displayName !== null && isSessionNotSavedState(location.state)
+  const results = describeResults(gameNight)
+  // The flag only means something while the session really is held in memory: after a reload the
+  // history state may survive but the session does not, and a later persisted join replaces the flag
+  // only once navigation completes.
+  const showNotSavedNotice =
+    seat !== null && isSessionNotSavedState(location.state) && participantSessions.isMemoryOnly(shareCode)
 
   return (
     <section className="flex flex-col gap-8 pt-10 sm:pt-16">
@@ -111,40 +140,56 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
         </h1>
       </div>
 
-      <div className="flex flex-col gap-4 rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:max-w-md">
-        <div>
-          <p className="text-xs font-medium tracking-wide text-cream-400 uppercase">Share code</p>
-          <p className="mt-1 font-display text-2xl font-semibold tracking-[0.2em] text-accent-300">{shareCode}</p>
-        </div>
-        {/* A live region that stays mounted, so joining on this page is announced. */}
-        <div role="status">
-          {displayName === null ? (
-            <p className="text-cream-300">You haven’t joined this game night yet.</p>
-          ) : (
-            <p className="text-cream-200">
-              You’re in as <strong className="font-semibold text-cream-50">{displayName}</strong>
+      {/* DOM order is the mobile order: seat, results, games, players. On large screens the grid
+          places results and games in the main column, and the seat and players in the sidebar. */}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+        <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-1">
+          <div className="flex flex-col gap-4 rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm">
+            <div>
+              <p className="text-xs font-medium tracking-wide text-cream-400 uppercase">Share code</p>
+              <p className="mt-1 font-display text-2xl font-semibold tracking-[0.2em] text-accent-300">{shareCode}</p>
+            </div>
+            {/* A live region that stays mounted, so joining on this page is announced. */}
+            <div role="status">
+              {seat === null ? (
+                <p className="text-cream-300">You haven’t joined this game night yet.</p>
+              ) : (
+                <p className="text-cream-200">
+                  You’re in as <strong className="font-semibold break-words text-cream-50">{seat.displayName}</strong>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {seat === null && (
+            <section
+              aria-labelledby="join-this-game-night-heading"
+              className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm"
+            >
+              <h2 id="join-this-game-night-heading" className="mb-6 font-display text-2xl font-semibold text-cream-50">
+                Join this game night
+              </h2>
+              <JoinThisGameNightForm shareCode={shareCode} onJoined={handleJoined} />
+            </section>
+          )}
+
+          {showNotSavedNotice && (
+            <p role="status" className="text-sm text-cream-400">
+              We couldn’t save your seat on this device, so it won’t survive a page reload.
             </p>
           )}
         </div>
+
+        <div className="lg:col-start-1 lg:row-start-1">
+          <ResultsSummary results={results} />
+        </div>
+        <div className="lg:col-start-1 lg:row-start-2">
+          <GameOptionList gameOptions={gameNight.gameOptions} results={results} />
+        </div>
+        <div className="lg:col-start-2 lg:row-start-2">
+          <ParticipantList participants={gameNight.participants} currentParticipantId={seat?.participantId ?? null} />
+        </div>
       </div>
-
-      {displayName === null && (
-        <section
-          aria-labelledby="join-this-game-night-heading"
-          className="rounded-card border border-white/5 bg-charcoal-800/80 p-6 shadow-card backdrop-blur-sm sm:max-w-md"
-        >
-          <h2 id="join-this-game-night-heading" className="mb-6 font-display text-2xl font-semibold text-cream-50">
-            Join this game night
-          </h2>
-          <JoinThisGameNightForm shareCode={shareCode} onJoined={handleJoined} />
-        </section>
-      )}
-
-      {showNotSavedNotice && (
-        <p role="status" className="max-w-md text-sm text-cream-400">
-          We couldn’t save your seat on this device, so it won’t survive a page reload.
-        </p>
-      )}
     </section>
   )
 }

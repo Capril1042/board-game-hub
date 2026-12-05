@@ -4,13 +4,18 @@ import { useRef, useState, type SubmitEvent } from 'react'
 import { isApiError } from '../api/ApiError'
 import { apiErrorMessage, validationMessage } from '../api/errorMessages'
 import { joinGameNight } from '../api/gameNights'
+import type { Uuid } from '../api/types'
 import { validateDisplayName } from '../api/validation'
 import { participantSessions } from '../session/participantSession'
 import { TextField } from './TextField'
 
-/** Who this browser now is in the game night: the display name, and whether it is kept only in memory. */
+/** Who this browser now is in the game night, without the token. */
 export interface JoinedSeat {
+  /** This browser's participant id; public, as every overview lists it. */
+  readonly participantId: Uuid
   readonly displayName: string
+  /** True after a join sent from this form; false for a seat that was already saved and is adopted. */
+  readonly isNewJoin: boolean
   /** The session could not be saved to localStorage, so the page should show its not-saved notice. */
   readonly sessionNotSaved: boolean
 }
@@ -38,7 +43,12 @@ export function JoinThisGameNightForm({ shareCode, onJoined }: JoinThisGameNight
   const mutation = useMutation({
     mutationFn: (name: string) => joinGameNight(shareCode, { displayName: name }),
     onSuccess: (joined) => {
-      onJoined({ displayName: joined.displayName, sessionNotSaved: joined.storage === 'memoryOnly' })
+      onJoined({
+        participantId: joined.participantId,
+        displayName: joined.displayName,
+        isNewJoin: true,
+        sessionNotSaved: joined.storage === 'memoryOnly',
+      })
     },
   })
 
@@ -54,7 +64,12 @@ export function JoinThisGameNightForm({ shareCode, onJoined }: JoinThisGameNight
     // Joined since the page loaded: adopt that seat rather than creating a second one.
     const saved = participantSessions.loadSession(shareCode)
     if (saved !== null) {
-      onJoined({ displayName: saved.displayName, sessionNotSaved: participantSessions.isMemoryOnly(shareCode) })
+      onJoined({
+        participantId: saved.participantId,
+        displayName: saved.displayName,
+        isNewJoin: false,
+        sessionNotSaved: participantSessions.isMemoryOnly(shareCode),
+      })
       return
     }
 

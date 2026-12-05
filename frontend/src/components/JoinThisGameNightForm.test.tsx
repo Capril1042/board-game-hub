@@ -2,8 +2,10 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { PARTICIPANT_TOKEN_HEADER } from '../api/client'
+import type { GameNightOverview } from '../api/types'
 import { participantSessions, sessionKey } from '../session/participantSession'
 import { jsonResponse, mockFetch, problemResponse } from '../test/fetchMock'
+import { buildOverview, makeGameOption, makeParticipant } from '../test/overviewFixtures'
 import { renderRoute } from '../test/renderRoute'
 
 const SHARE_CODE = 'ABCDEFGHJK'
@@ -485,6 +487,189 @@ describe('join this game night form', () => {
 
       await expectJoinedAs('Alex')
       expect(callsOf(fetchMock, 'POST')).toHaveLength(2)
+    })
+  })
+})
+
+// ----- The dashboard after joining -----
+
+const sam = makeParticipant('Sam', { minute: 0 })
+const robin = makeParticipant('Robin', { minute: 5 })
+const alexOnServer = makeParticipant('Alex', { id: joinedSession.participantId, minute: 9 })
+const catan = makeGameOption('Catan', 1, sam)
+const azul = makeGameOption('Azul', 0, sam)
+
+/** The overview before joining: Sam has voted for Catan. */
+const before = buildOverview({ participants: [sam], gameOptions: [catan, azul] })
+
+function playerNames(): string[] {
+  return within(within(screen.getByRole('region', { name: 'Players' })).getByRole('list'))
+    .getAllByRole('listitem')
+    .map((item) => item.textContent)
+}
+
+function players() {
+  return within(screen.getByRole('region', { name: 'Players' }))
+}
+
+function results() {
+  return within(screen.getByRole('region', { name: 'Results' }))
+}
+
+/**
+ * The first GET answers `first`; later GETs wait until `refetch` is called with their data. The
+ * join POST answers `joinResponse`.
+ */
+function mockDashboardApi(first: GameNightOverview, joinResponse: () => Promise<Response>) {
+  let respondToRefetch: (data: GameNightOverview) => void = () => undefined
+  let gets = 0
+  const fetchMock = mockFetch()
+  fetchMock.mockImplementation((input, init) => {
+    if (init?.method === 'POST' && input === JOIN_URL) {
+      return joinResponse()
+    }
+    if (init?.method === 'GET' && input === OVERVIEW_URL) {
+      gets += 1
+      if (gets === 1) {
+        return Promise.resolve(jsonResponse(first))
+      }
+      return new Promise<Response>((resolve) => {
+        respondToRefetch = (data) => {
+          resolve(jsonResponse(data))
+        }
+      })
+    }
+    return Promise.reject(new Error('Unexpected request'))
+  })
+  return {
+    fetchMock,
+    refetch: (data: GameNightOverview) => {
+      respondToRefetch(data)
+    },
+  }
+}
+
+describe('the dashboard after joining here', () => {
+  it('shows the new player with "(you)" at once, before the refresh arrives', async () => {
+    const { fetchMock } = mockDashboardApi(before, joinsWith(jsonResponse(joinedSession, { status: 201 })))
+    await openPage()
+    expect(playerNames()).toEqual(['Sam'])
+
+    submitName('Alex')
+
+    await expectJoinedAs('Alex')
+    // The refetch has been sent but not answered: this is the page's own update.
+    await waitFor(() => {
+      expect(callsOf(fetchMock, 'GET')).toHaveLength(2)
+    })
+    expect(playerNames()).toEqual(['Sam', 'Alex (you)'])
+    expect(players().getByText('2 players')).toBeInTheDocument()
+    expect(results().getByText('1 of 2 have voted')).toBeInTheDocument()
+  })
+
+  it('changes no votes, games or leaders in its own update', async () => {
+    mockDashboardApi(before, joinsWith(jsonResponse(joinedSession, { status: 201 })))
+    await openPage()
+
+    submitName('Alex')
+
+    await expectJoinedAs('Alex')
+    expect(results().getByText('Leading')).toBeInTheDocument()
+    expect(results().getByText('Catan')).toBeInTheDocument()
+    expect(results().getByText('1 vote')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Games' })).getByText('2 games')).toBeInTheDocument()
+  })
+
+  it('lets the refresh replace its own update with the server’s data', async () => {
+    const { refetch } = mockDashboardApi(before, joinsWith(jsonResponse(joinedSession, { status: 201 })))
+    await openPage()
+
+    submitName('Alex')
+    await expectJoinedAs('Alex')
+    expect(playerNames()).toEqual(['Sam', 'Alex (you)'])
+
+    // Meanwhile Robin joined and Alex voted; the server lists Robin before Alex.
+    refetch(
+      buildOverview({
+        participants: [sam, robin, alexOnServer],
+        gameOptions: [makeGameOption('Catan', 1, sam), makeGameOption('Azul', 1, sam)],
+      }),
+    )
+
+    await waitFor(() => {
+      expect(playerNames()).toEqual(['Sam', 'Robin', 'Alex (you)'])
+    })
+    expect(players().getByText('3 players')).toBeInTheDocument()
+    expect(results().getByText('Tied for the lead')).toBeInTheDocument()
+    expect(results().getByText('2 of 3 have voted')).toBeInTheDocument()
+  })
+
+  it('does not add the new player twice if the loaded list already has them', async () => {
+    mockDashboardApi(
+      buildOverview({ participants: [sam, alexOnServer], gameOptions: [catan] }),
+      joinsWith(jsonResponse(joinedSession, { status: 201 })),
+    )
+    await openPage()
+
+    submitName('Alex')
+
+    await expectJoinedAs('Alex')
+    expect(playerNames()).toEqual(['Sam', 'Alex (you)'])
+    expect(players().getByText('2 players')).toBeInTheDocument()
+  })
+
+  it('shows the new player and the not-saved notice for a memory-only join', async () => {
+    const { fetchMock } = mockDashboardApi(before, joinsWith(jsonResponse(joinedSession, { status: 201 })))
+    const { router } = await openPage()
+    blockStorageWrites()
+
+    submitName('Alex')
+
+    await expectJoinedAs('Alex')
+    expect(await screen.findByText(NOT_SAVED_NOTICE)).toBeInTheDocument()
+    expect(playerNames()).toEqual(['Sam', 'Alex (you)'])
+    expectTokenHidden(router, TOKEN)
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.stringify(init ?? {})).not.toContain(TOKEN)
+    }
+  })
+
+  it('marks an adopted seat that is already listed, without adding anyone', async () => {
+    const savedSam = makeParticipant('Sam', { id: '11111111-1111-4111-8111-111111111111' })
+    const { fetchMock } = mockDashboardApi(
+      buildOverview({ participants: [savedSam], gameOptions: [catan] }),
+      () => Promise.reject(new Error('No join expected')),
+    )
+    await openPage()
+    // Joined in another tab after this page loaded (saveSession uses the id above).
+    saveSession('Sam')
+
+    submitName('Alex')
+
+    await expectJoinedAs('Sam')
+    expect(playerNames()).toEqual(['Sam (you)'])
+    expect(players().getByText('1 player')).toBeInTheDocument()
+    expect(callsOf(fetchMock, 'POST')).toHaveLength(0)
+  })
+
+  it('adds nobody for an adopted seat that is not listed yet, and lets the refresh show it', async () => {
+    const savedSam = makeParticipant('Sam', { id: '11111111-1111-4111-8111-111111111111' })
+    const { refetch } = mockDashboardApi(
+      buildOverview({ participants: [robin] }),
+      () => Promise.reject(new Error('No join expected')),
+    )
+    await openPage()
+    saveSession('Sam')
+
+    submitName('Alex')
+
+    await expectJoinedAs('Sam')
+    expect(playerNames()).toEqual(['Robin'])
+
+    refetch(buildOverview({ participants: [robin, savedSam] }))
+
+    await waitFor(() => {
+      expect(playerNames()).toEqual(['Robin', 'Sam (you)'])
     })
   })
 })
