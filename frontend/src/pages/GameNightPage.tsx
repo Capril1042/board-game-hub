@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import { isApiError } from '../api/ApiError'
 import { apiErrorMessage } from '../api/errorMessages'
+import { castVote } from '../api/gameNights'
 import { gameNightKeys, gameNightQueryOptions } from '../api/queries'
 import { parseShareCode } from '../api/shareCode'
 import type { GameOption, Uuid } from '../api/types'
@@ -14,6 +15,7 @@ import { JoinThisGameNightForm, type JoinedSeat } from '../components/JoinThisGa
 import { ParticipantList } from '../components/ParticipantList'
 import { ResultsSummary } from '../components/ResultsSummary'
 import { describeResults } from '../gameNight/results'
+import { myVotes, type StoredVote } from '../session/myVote'
 import { participantSessions } from '../session/participantSession'
 
 /**
@@ -46,6 +48,13 @@ interface Seat {
   readonly displayName: string
 }
 
+/** A vote to send: the seat it is for, and the game (its name is only for the announcement). */
+interface VoteRequest {
+  readonly participantId: Uuid
+  readonly gameOptionId: Uuid
+  readonly gameOptionName: string
+}
+
 function GameNight({ shareCode }: { readonly shareCode: string }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -55,15 +64,67 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
     // Copy the two shown fields only; the token never reaches component state.
     return saved === null ? null : { participantId: saved.participantId, displayName: saved.displayName }
   })
-  /** The seat was dropped because adding a game found it no longer valid; cleared by joining again. */
+  /** The seat was dropped because adding a game or voting found it no longer valid; cleared by joining again. */
   const [seatLost, setSeatLost] = useState(false)
+  /**
+   * The last vote this browser saw the server accept, as recorded in myVotes. It is shown only for
+   * the seat it belongs to and only while its game is listed, so a previous seat's vote never shows.
+   */
+  const [myVote, setMyVote] = useState<StoredVote | null>(() => (seat === null ? null : loadMyVote(seat.participantId)))
+  /** Set from the click until the vote settles, so a second click in the same tick cannot send twice. */
+  const voteInFlight = useRef(false)
   const queryOptions = gameNightQueryOptions(shareCode)
   const query = useQuery(queryOptions)
+
+  const voteMutation = useMutation({
+    // Wrapped so TanStack Query's own context argument is not passed as castVote's options.
+    mutationFn: (vote: VoteRequest) => castVote(shareCode, { gameOptionId: vote.gameOptionId }),
+    onSuccess: async (_nothing, vote) => {
+      // The server answered 204, so record the vote at once: nothing after this can undo it. Then
+      // wait for the server's new totals; the vote stays pending (and the buttons locked) until the
+      // refetch settles, and the "Your vote" marker appears together with the new counts. A failed
+      // refetch does not reject here. No count or leader is ever computed locally.
+      const confirmed: StoredVote = { participantId: vote.participantId, gameOptionId: vote.gameOptionId }
+      myVotes.saveVote(shareCode, confirmed)
+      await queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+      setMyVote(confirmed)
+    },
+    onError: (error) => {
+      if (isSeatLost(error)) {
+        handleSeatLost()
+        return
+      }
+      if (isApiError(error) && error.code === 'GAME_OPTION_NOT_FOUND') {
+        // The list is out of date; refresh it. Nothing is recorded.
+        void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+      }
+    },
+    onSettled: () => {
+      voteInFlight.current = false
+    },
+  })
+
+  /** This seat's recorded vote, if it is for this seat and its game is still listed. */
+  const selectedVoteId =
+    seat !== null &&
+    myVote !== null &&
+    myVote.participantId === seat.participantId &&
+    query.data?.gameOptions.some((option) => option.id === myVote.gameOptionId) === true
+      ? myVote.gameOptionId
+      : null
+
+  function loadMyVote(participantId: Uuid): StoredVote | null {
+    const gameOptionId = myVotes.loadVote(shareCode, participantId)
+    return gameOptionId === null ? null : { participantId, gameOptionId }
+  }
 
   /** Joined on this page (or adopted a seat saved meanwhile): show it, as if navigated here after joining. */
   function handleJoined(joined: JoinedSeat) {
     setSeat({ participantId: joined.participantId, displayName: joined.displayName })
     setSeatLost(false)
+    // A new participant has no recorded vote; an adopted seat may have one from another tab.
+    setMyVote(loadMyVote(joined.participantId))
+    voteMutation.reset()
     if (joined.isNewJoin) {
       // Show the new player (and "(you)") at once. Only the participant list changes; the refetch
       // below replaces this with the server's data, including the real joinedAt.
@@ -98,6 +159,22 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
   /** The list is out of date (the name was already taken): refetch it so the existing game shows. */
   function handleListStale() {
     void queryClient.invalidateQueries({ queryKey: gameNightKeys.detail(shareCode) })
+  }
+
+  /**
+   * Sends a vote for a game, as this seat. Nothing is sent without a seat, while another vote is
+   * saving, or for the game that is already the vote.
+   */
+  function handleVote(gameOptionId: Uuid) {
+    if (seat === null || voteInFlight.current || voteMutation.isPending || gameOptionId === selectedVoteId) {
+      return
+    }
+    const option = query.data?.gameOptions.find((candidate) => candidate.id === gameOptionId)
+    if (option === undefined) {
+      return
+    }
+    voteInFlight.current = true
+    voteMutation.mutate({ participantId: seat.participantId, gameOptionId, gameOptionName: option.name })
   }
 
   /**
@@ -204,7 +281,7 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
                   role="alert"
                   className="mb-6 rounded-xl border border-accent-400/30 bg-accent-400/10 px-4 py-3 text-sm text-accent-200"
                 >
-                  Your seat on this device is no longer valid. Join again to add games.
+                  Your seat on this device is no longer valid. Join again to add games and vote.
                 </p>
               )}
               <JoinThisGameNightForm shareCode={shareCode} onJoined={handleJoined} />
@@ -225,9 +302,20 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
           <GameOptionList
             gameOptions={gameNight.gameOptions}
             results={results}
+            voting={
+              seat === null
+                ? undefined
+                : {
+                    selectedId: selectedVoteId,
+                    pendingId: voteMutation.isPending ? voteMutation.variables.gameOptionId : null,
+                    onVote: handleVote,
+                    status: voteStatus(voteMutation),
+                    error: voteMutation.isError && !isSeatLost(voteMutation.error) ? apiErrorMessage(voteMutation.error) : null,
+                  }
+            }
             footer={
               seat === null ? (
-                <p className="text-sm text-cream-400">Join this game night to add games.</p>
+                <p className="text-sm text-cream-400">Join this game night to add games and vote.</p>
               ) : (
                 <AddGameForm
                   shareCode={shareCode}
@@ -245,6 +333,26 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
       </div>
     </section>
   )
+}
+
+/** What the Games card announces about the latest vote. */
+function voteStatus(mutation: {
+  readonly isPending: boolean
+  readonly isSuccess: boolean
+  readonly variables: VoteRequest | undefined
+}): string {
+  if (mutation.isPending) {
+    return 'Saving your vote…'
+  }
+  if (mutation.isSuccess && mutation.variables !== undefined) {
+    return `You voted for ${mutation.variables.gameOptionName}.`
+  }
+  return ''
+}
+
+/** The saved seat can no longer act: the server rejected its token, or no session is saved. */
+function isSeatLost(error: unknown): boolean {
+  return isApiError(error) && (error.code === 'INVALID_PARTICIPANT_TOKEN' || error.code === 'NO_PARTICIPANT_SESSION')
 }
 
 function Message({ heading, text }: { readonly heading: string; readonly text: string }) {

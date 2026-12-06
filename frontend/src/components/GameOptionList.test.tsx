@@ -1,10 +1,10 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { GameOption } from '../api/types'
 import { describeResults } from '../gameNight/results'
-import { GameOptionList } from './GameOptionList'
+import { GameOptionList, type GameOptionVoting } from './GameOptionList'
 
 function option(name: string, voteCount: number, addedByDisplayName = 'Sam'): GameOption {
   return { id: `id-${name}`, name, addedById: `p-${addedByDisplayName}`, addedByDisplayName, voteCount }
@@ -185,6 +185,153 @@ describe('GameOptionList', () => {
 
       // Heading row and empty state only.
       expect(section?.children).toHaveLength(2)
+    })
+  })
+
+  describe('voting', () => {
+    const catan = option('Catan', 2)
+    const azul = option('Azul', 1)
+
+    function renderVoting(overrides: Partial<GameOptionVoting> = {}, games: GameOption[] = [azul, catan]) {
+      const voting: GameOptionVoting = {
+        selectedId: null,
+        pendingId: null,
+        onVote: vi.fn(),
+        status: '',
+        error: null,
+        ...overrides,
+      }
+      const totalVotes = games.reduce((sum, game) => sum + game.voteCount, 0)
+      const results = describeResults({ participants: players, gameOptions: games, totalVotes, winners: [catan] })
+      render(<GameOptionList gameOptions={games} results={results} voting={voting} footer={<p>Footer content</p>} />)
+      return voting
+    }
+
+    function voteButton(name: string) {
+      return card().getByRole('button', { name: `Vote for ${name}` })
+    }
+
+    it('shows no vote buttons, status or alert without the voting prop', () => {
+      renderList([azul, catan], 3, [catan])
+
+      expect(card().queryByRole('button')).not.toBeInTheDocument()
+      expect(card().queryByRole('status')).not.toBeInTheDocument()
+      expect(card().queryByRole('alert')).not.toBeInTheDocument()
+      expect(card().queryByText('Your vote')).not.toBeInTheDocument()
+    })
+
+    it('gives each game an unpressed "Vote for {name}" button in its row', () => {
+      renderVoting()
+
+      expect(row('Azul').getByRole('button', { name: 'Vote for Azul' })).toHaveAttribute('aria-pressed', 'false')
+      expect(row('Catan').getByRole('button', { name: 'Vote for Catan' })).toHaveAttribute('aria-pressed', 'false')
+      expect(voteButton('Catan')).toHaveAttribute('type', 'button')
+      expect(voteButton('Catan')).not.toHaveAttribute('aria-disabled')
+      expect(card().queryByText('Your vote')).not.toBeInTheDocument()
+    })
+
+    it('presses only the current vote and labels its row "Your vote" in text', () => {
+      renderVoting({ selectedId: azul.id })
+
+      expect(voteButton('Azul')).toHaveAttribute('aria-pressed', 'true')
+      expect(voteButton('Catan')).toHaveAttribute('aria-pressed', 'false')
+      expect(row('Azul').getByText('Your vote')).toBeInTheDocument()
+      expect(card().getAllByText('Your vote')).toHaveLength(1)
+      // The name does not change with the state.
+      expect(voteButton('Azul')).toHaveAccessibleName('Vote for Azul')
+    })
+
+    it('shows "Your vote" alongside "Leading" on the same row', () => {
+      renderVoting({ selectedId: catan.id })
+
+      expect(row('Catan').getByText('Leading')).toBeInTheDocument()
+      expect(row('Catan').getByText('Your vote')).toBeInTheDocument()
+    })
+
+    it('calls onVote with the game id when a button is clicked', () => {
+      const voting = renderVoting({ selectedId: azul.id })
+
+      fireEvent.click(voteButton('Catan'))
+
+      expect(voting.onVote).toHaveBeenCalledExactlyOnceWith(catan.id)
+    })
+
+    it('is a native, focusable button, so the keyboard works without extra handlers', () => {
+      const voting = renderVoting()
+      const button = voteButton('Catan')
+
+      button.focus()
+      expect(button).toHaveFocus()
+      // Enter and Space on a native button fire click; jsdom does not synthesise that, so click it.
+      fireEvent.click(button)
+      expect(voting.onVote).toHaveBeenCalledOnce()
+    })
+
+    it('does not call onVote for the game that is already the vote', () => {
+      const voting = renderVoting({ selectedId: catan.id })
+
+      fireEvent.click(voteButton('Catan'))
+
+      expect(voting.onVote).not.toHaveBeenCalled()
+    })
+
+    it('locks every button with aria-disabled while a vote is saving, keeps them focusable, and ignores clicks', () => {
+      const voting = renderVoting({ selectedId: azul.id, pendingId: catan.id })
+
+      for (const name of ['Azul', 'Catan']) {
+        expect(voteButton(name)).toHaveAttribute('aria-disabled', 'true')
+        expect(voteButton(name)).not.toBeDisabled()
+      }
+      voteButton('Catan').focus()
+      expect(voteButton('Catan')).toHaveFocus()
+      fireEvent.click(voteButton('Catan'))
+      fireEvent.click(voteButton('Azul'))
+      expect(voting.onVote).not.toHaveBeenCalled()
+      expect(row('Catan').getByText('Saving…')).toBeInTheDocument()
+      expect(row('Azul').queryByText('Saving…')).not.toBeInTheDocument()
+    })
+
+    it('announces the status in an always-mounted status region inside the card', () => {
+      renderVoting({ status: 'Saving your vote…' })
+
+      expect(card().getByRole('status')).toHaveTextContent('Saving your vote…')
+    })
+
+    it('keeps an empty status region when there is nothing to announce', () => {
+      renderVoting()
+
+      expect(card().getByRole('status')).toHaveTextContent('')
+    })
+
+    it('shows an error as an alert inside the card, before the footer', () => {
+      renderVoting({ error: 'Your vote didn’t go through. Try again.' })
+
+      const alert = card().getByRole('alert')
+      expect(alert).toHaveTextContent('Your vote didn’t go through. Try again.')
+      expect(
+        alert.compareDocumentPosition(card().getByText('Footer content')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0)
+    })
+
+    it('shows no alert without an error', () => {
+      renderVoting()
+
+      expect(card().queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('still lets a long game name wrap beside the button', () => {
+      const longGame = option('W'.repeat(100), 0)
+      renderVoting({}, [longGame])
+
+      expect(card().getByText(longGame.name)).toHaveClass('break-words')
+      expect(card().getByRole('button', { name: `Vote for ${longGame.name}` })).toBeInTheDocument()
+    })
+
+    it('shows the status region with an empty list, and no buttons', () => {
+      renderVoting({}, [])
+
+      expect(card().queryByRole('button')).not.toBeInTheDocument()
+      expect(card().getByRole('status')).toBeInTheDocument()
     })
   })
 })

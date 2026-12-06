@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PARTICIPANT_TOKEN_HEADER } from '../api/client'
 import type { GameNightOverview } from '../api/types'
+import { myVotes, voteKey } from '../session/myVote'
 import { participantSessions, sessionKey } from '../session/participantSession'
 import { jsonResponse, mockFetch, onlyCall, problemResponse } from '../test/fetchMock'
 import { buildOverview, makeGameOption, makeParticipant } from '../test/overviewFixtures'
@@ -350,8 +351,8 @@ describe('adding games', () => {
   const OVERVIEW_URL = `/api/game-nights/${SHARE_CODE}`
   const JOIN_URL = `${OVERVIEW_URL}/participants`
   const NEW_TOKEN = 'rejoined-secret-token-91c0d4e2-do-not-render'
-  const JOIN_HELPER = 'Join this game night to add games.'
-  const SEAT_LOST = 'Your seat on this device is no longer valid. Join again to add games.'
+  const JOIN_HELPER = 'Join this game night to add games and vote.'
+  const SEAT_LOST = 'Your seat on this device is no longer valid. Join again to add games and vote.'
   const NOT_JOINED = 'You haven’t joined this game night yet.'
 
   // Catan leads with the only vote, so the results are easy to check for changes.
@@ -377,9 +378,10 @@ describe('adding games', () => {
 
   /**
    * Routes the page's requests. GETs of the overview are answered from `overviews` in order (the
-   * last one repeats); the add-game and join POSTs by their own responders; anything else fails.
+   * last one repeats); the add-game and join POSTs and the vote PUT by their own responders;
+   * anything else fails.
    */
-  function mockApi(script: { overviews: readonly Respond[]; addGame?: Respond; join?: Respond }) {
+  function mockApi(script: { overviews: readonly Respond[]; addGame?: Respond; join?: Respond; vote?: Respond }) {
     const fetchMock = mockFetch()
     let gets = 0
     fetchMock.mockImplementation((input, init) => {
@@ -393,6 +395,9 @@ describe('adding games', () => {
       }
       if (init?.method === 'POST' && input === JOIN_URL && script.join !== undefined) {
         return script.join()
+      }
+      if (init?.method === 'PUT' && input === `${OVERVIEW_URL}/votes` && script.vote !== undefined) {
+        return script.vote()
       }
       return Promise.reject(
         new Error(`Unexpected request: ${String(init?.method)} ${typeof input === 'string' ? input : 'non-string URL'}`),
@@ -737,6 +742,395 @@ describe('adding games', () => {
         }
       }
       expect(document.body.innerHTML).not.toContain(TOKEN)
+    })
+  })
+
+  describe('voting', () => {
+    const VOTES_URL = `${OVERVIEW_URL}/votes`
+    const REJOINED_ID = '44444444-4444-4444-8444-444444444444'
+
+    afterEach(() => {
+      // setup.ts empties localStorage; a vote kept in memory must not leak into the next test.
+      myVotes.clearVote(SHARE_CODE)
+    })
+
+    /** The overview with these vote counts for Azul and Catan (API order: Azul, Catan). */
+    function counts(azulVotes: number, catanVotes: number): GameNightOverview {
+      return buildOverview({
+        participants: [sam, alex],
+        gameOptions: [makeGameOption('Azul', azulVotes, alex), makeGameOption('Catan', catanVotes, sam)],
+      })
+    }
+
+    const accepted: Respond = () => Promise.resolve(new Response(null, { status: 204 }))
+
+    function problem(status: number, code: string): Respond {
+      return () => Promise.resolve(problemResponse(status, { code, detail: 'developer detail', retryable: false }))
+    }
+
+    /** Records, as an earlier visit would have, that Sam voted for `name`. */
+    function saveVoteRecord(name: string, participantId = SAVED_PARTICIPANT_ID) {
+      localStorage.setItem(voteKey(SHARE_CODE), JSON.stringify({ participantId, gameOptionId: `option-${name}` }))
+    }
+
+    function voteButton(name: string) {
+      return region('Games').getByRole('button', { name: `Vote for ${name}` })
+    }
+
+    function voteFor(name: string) {
+      fireEvent.click(voteButton(name))
+    }
+
+    function pressed(): string[] {
+      return ['Azul', 'Catan'].filter((name) => voteButton(name).getAttribute('aria-pressed') === 'true')
+    }
+
+    /** The vote status: the card's first status region (the add-game form's comes after it, in the footer). */
+    function statusText(): string {
+      return region('Games').getAllByRole('status')[0]?.textContent ?? ''
+    }
+
+    async function settled() {
+      await waitFor(() => {
+        expect(voteButton('Catan')).not.toHaveAttribute('aria-disabled')
+      })
+    }
+
+    it('sends one PUT with the game id for a joined participant, then refetches the overview', async () => {
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base), overviewOf(counts(0, 2))], vote: accepted })
+      await openPage()
+
+      voteFor('Catan')
+      await settled()
+
+      const puts = callsTo(fetchMock, 'PUT', VOTES_URL)
+      expect(puts).toHaveLength(1)
+      expect(puts[0]?.[1]?.body).toBe('{"gameOptionId":"option-Catan"}')
+      expect(callsTo(fetchMock, 'GET', OVERVIEW_URL)).toHaveLength(2)
+    })
+
+    it('marks the vote and shows the server’s new counts and standings', async () => {
+      saveSession()
+      mockApi({ overviews: [overviewOf(base), overviewOf(counts(0, 2))], vote: accepted })
+      await openPage()
+
+      voteFor('Catan')
+
+      await waitFor(() => {
+        expect(rowFor('Catan').getByText('2 votes')).toBeInTheDocument()
+      })
+      await settled()
+      expect(pressed()).toEqual(['Catan'])
+      expect(rowFor('Catan').getByText('Your vote')).toBeInTheDocument()
+      expect(rowFor('Catan').getByText('Leading')).toBeInTheDocument()
+      expect(region('Results').getByText('Catan')).toBeInTheDocument()
+      expect(region('Results').getByText('2 of 2 have voted')).toBeInTheDocument()
+      expect(statusText()).toBe('You voted for Catan.')
+      expect(JSON.parse(localStorage.getItem(voteKey(SHARE_CODE)) ?? 'null')).toEqual({
+        participantId: SAVED_PARTICIPANT_ID,
+        gameOptionId: 'option-Catan',
+      })
+    })
+
+    it('locks the buttons until the vote and its refetch have both settled, sending one PUT', async () => {
+      saveSession()
+      const put = held()
+      const refetch = held()
+      const fetchMock = mockApi({ overviews: [overviewOf(base), refetch.respond], vote: put.respond })
+      await openPage()
+
+      voteFor('Catan')
+      await waitFor(() => {
+        expect(voteButton('Catan')).toHaveAttribute('aria-disabled', 'true')
+      })
+      expect(voteButton('Azul')).toHaveAttribute('aria-disabled', 'true')
+      expect(statusText()).toBe('Saving your vote…')
+      expect(rowFor('Catan').getByText('Saving…')).toBeInTheDocument()
+      voteFor('Catan')
+      voteFor('Azul')
+      // No optimistic change while the PUT is held.
+      expect(rowFor('Catan').getByText('1 vote')).toBeInTheDocument()
+
+      put.release(new Response(null, { status: 204 }))
+      await waitFor(() => {
+        expect(callsTo(fetchMock, 'GET', OVERVIEW_URL)).toHaveLength(2)
+      })
+      // 204 received, refetch held: still locked, counts and marker unchanged.
+      expect(voteButton('Azul')).toHaveAttribute('aria-disabled', 'true')
+      voteFor('Azul')
+      expect(rowFor('Catan').getByText('1 vote')).toBeInTheDocument()
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+
+      refetch.release(jsonResponse(counts(0, 2)))
+      await settled()
+      expect(rowFor('Catan').getByText('2 votes')).toBeInTheDocument()
+      expect(pressed()).toEqual(['Catan'])
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
+    })
+
+    it('changes the vote: the new game is marked, the old one is not, and the totals are the server’s', async () => {
+      saveSession()
+      saveVoteRecord('Catan')
+      const fetchMock = mockApi({ overviews: [overviewOf(base), overviewOf(counts(1, 0))], vote: accepted })
+      await openPage()
+      expect(pressed()).toEqual(['Catan'])
+
+      voteFor('Azul')
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Azul'])
+      })
+
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)[0]?.[1]?.body).toBe('{"gameOptionId":"option-Azul"}')
+      expect(rowFor('Azul').getByText('Your vote')).toBeInTheDocument()
+      expect(rowFor('Catan').queryByText('Your vote')).not.toBeInTheDocument()
+      expect(rowFor('Azul').getByText('1 vote')).toBeInTheDocument()
+      expect(rowFor('Catan').getByText('0 votes')).toBeInTheDocument()
+      expect(region('Results').getByText('1 of 2 have voted')).toBeInTheDocument()
+      expect(JSON.parse(localStorage.getItem(voteKey(SHARE_CODE)) ?? 'null')).toMatchObject({ gameOptionId: 'option-Azul' })
+    })
+
+    it('shows a tie when the server reports one', async () => {
+      saveSession()
+      mockApi({ overviews: [overviewOf(base), overviewOf(counts(1, 1))], vote: accepted })
+      await openPage()
+
+      voteFor('Azul')
+      await waitFor(() => {
+        expect(rowFor('Azul').getByText('Tied')).toBeInTheDocument()
+      })
+      expect(rowFor('Catan').getByText('Tied')).toBeInTheDocument()
+      expect(region('Results').getByText('Tied for the lead')).toBeInTheDocument()
+    })
+
+    it('marks the recorded vote after a reload, without sending anything', async () => {
+      saveSession()
+      saveVoteRecord('Catan')
+      const fetchMock = mockApi({ overviews: [overviewOf(base)] })
+      await openPage()
+
+      expect(pressed()).toEqual(['Catan'])
+      expect(rowFor('Catan').getByText('Your vote')).toBeInTheDocument()
+      expect(statusText()).toBe('')
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(0)
+    })
+
+    it('ignores a record for another participant, or for a game that is not listed', async () => {
+      saveSession()
+      saveVoteRecord('Catan', alex.id)
+      mockApi({ overviews: [overviewOf(base)] })
+      const { unmount } = await openPage()
+
+      expect(pressed()).toEqual([])
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+      unmount()
+
+      saveVoteRecord('Brass')
+      await openPage()
+      expect(pressed()).toEqual([])
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+    })
+
+    it('shows no vote buttons without a seat, and says to join to vote', async () => {
+      saveVoteRecord('Catan')
+      const fetchMock = mockApi({ overviews: [overviewOf(base)] })
+      await openPage()
+
+      expect(region('Games').queryByRole('button', { name: /^Vote for/ })).not.toBeInTheDocument()
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+      expect(region('Games').getByText(JOIN_HELPER)).toBeInTheDocument()
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(0)
+    })
+
+    it('drops the seat without a request when the session was removed after the page loaded', async () => {
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base)], vote: accepted })
+      await openPage()
+      participantSessions.clearSession(SHARE_CODE)
+
+      voteFor('Catan')
+
+      await expectSeatLost()
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(0)
+      expect(region('Games').queryByRole('button', { name: /^Vote for/ })).not.toBeInTheDocument()
+    })
+
+    it('drops the seat on 401, like adding a game does', async () => {
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base)], vote: problem(401, 'INVALID_PARTICIPANT_TOKEN') })
+      await openPage()
+
+      voteFor('Catan')
+
+      await expectSeatLost()
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
+      expect(region('Games').queryByRole('button', { name: /^Vote for/ })).not.toBeInTheDocument()
+      expect(region('Games').queryByRole('alert')).not.toBeInTheDocument()
+      expect(localStorage.getItem(voteKey(SHARE_CODE))).toBeNull()
+    })
+
+    it('shows nothing of the previous seat’s vote after joining again', async () => {
+      saveSession()
+      saveVoteRecord('Catan')
+      mockApi({
+        overviews: [overviewOf(base)],
+        vote: problem(401, 'INVALID_PARTICIPANT_TOKEN'),
+        join: () =>
+          Promise.resolve(
+            jsonResponse(
+              { shareCode: SHARE_CODE, participantId: REJOINED_ID, displayName: 'Sammy', token: NEW_TOKEN },
+              { status: 201 },
+            ),
+          ),
+      })
+      await openPage()
+      expect(pressed()).toEqual(['Catan'])
+
+      voteFor('Azul')
+      const joinCard = await screen.findByRole('region', { name: 'Join this game night' })
+      fireEvent.change(within(joinCard).getByLabelText('Your name'), { target: { value: 'Sammy' } })
+      fireEvent.click(within(joinCard).getByRole('button', { name: 'Join game night' }))
+
+      await waitFor(() => {
+        expect(voteButton('Catan')).toBeInTheDocument()
+      })
+      expect(pressed()).toEqual([])
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+      expect(region('Games').queryByRole('alert')).not.toBeInTheDocument()
+      expect(statusText()).toBe('')
+      expect(document.body.innerHTML).not.toContain(NEW_TOKEN)
+    })
+
+    it('handles GAME_OPTION_NOT_FOUND: an alert, a refetch, and nothing recorded', async () => {
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base)], vote: problem(404, 'GAME_OPTION_NOT_FOUND') })
+      await openPage()
+
+      voteFor('Catan')
+
+      expect(await region('Games').findByRole('alert')).toHaveTextContent('That game isn’t on this list any more.')
+      await waitFor(() => {
+        expect(callsTo(fetchMock, 'GET', OVERVIEW_URL)).toHaveLength(2)
+      })
+      expect(pressed()).toEqual([])
+      expect(localStorage.getItem(voteKey(SHARE_CODE))).toBeNull()
+      expect(voteButton('Catan')).not.toHaveAttribute('aria-disabled')
+    })
+
+    it('handles VOTE_CONFLICT: an alert, no retry, and the previous vote still marked', async () => {
+      saveSession()
+      saveVoteRecord('Catan')
+      const fetchMock = mockApi({ overviews: [overviewOf(base)], vote: problem(409, 'VOTE_CONFLICT') })
+      await openPage()
+
+      voteFor('Azul')
+
+      expect(await region('Games').findByRole('alert')).toHaveTextContent('Your vote didn’t go through. Try again.')
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
+      expect(pressed()).toEqual(['Catan'])
+      expect(statusText()).toBe('')
+    })
+
+    it('shows a network failure and unlocks the buttons, so the vote can be tried again', async () => {
+      saveSession()
+      let attempts = 0
+      const fetchMock = mockApi({
+        overviews: [overviewOf(base), overviewOf(counts(0, 2))],
+        vote: () => {
+          attempts++
+          return attempts === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, { status: 204 }))
+        },
+      })
+      await openPage()
+
+      voteFor('Catan')
+      expect(await region('Games').findByRole('alert')).toHaveTextContent(
+        'We couldn’t reach the server. Check your connection and try again.',
+      )
+      expect(voteButton('Catan')).not.toHaveAttribute('aria-disabled')
+      expect(pressed()).toEqual([])
+
+      voteFor('Catan')
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+      expect(region('Games').queryByRole('alert')).not.toBeInTheDocument()
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(2)
+    })
+
+    it('keeps a confirmed vote when the refetch after it fails, and computes no counts', async () => {
+      saveSession()
+      mockApi({
+        overviews: [overviewOf(base), problem(500, 'INTERNAL_ERROR'), overviewOf(counts(0, 2))],
+        vote: accepted,
+      })
+      await openPage()
+
+      voteFor('Catan')
+
+      // Existing behaviour (not changed here): a failed refetch shows the page's error screen.
+      expect(await screen.findByRole('heading', { name: 'We couldn’t load this game night' })).toBeInTheDocument()
+      expect(JSON.parse(localStorage.getItem(voteKey(SHARE_CODE)) ?? 'null')).toEqual({
+        participantId: SAVED_PARTICIPANT_ID,
+        gameOptionId: 'option-Catan',
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+      expect(rowFor('Catan').getByText('2 votes')).toBeInTheDocument()
+    })
+
+    it('sends the token only in the vote header, and keeps it out of URLs, the page and the vote record', async () => {
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base), overviewOf(counts(0, 2))], vote: accepted })
+      await openPage()
+
+      voteFor('Catan')
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+
+      const [put] = callsTo(fetchMock, 'PUT', VOTES_URL)
+      expect(new Headers(put?.[1]?.headers).get(PARTICIPANT_TOKEN_HEADER)).toBe(TOKEN)
+      expect(put?.[1]?.body).toBe('{"gameOptionId":"option-Catan"}')
+      for (const [input, init] of fetchMock.mock.calls) {
+        expect(input).not.toContain(TOKEN)
+        if (init?.method === 'GET') {
+          expect(new Headers(init.headers).has(PARTICIPANT_TOKEN_HEADER)).toBe(false)
+        }
+      }
+      expect(document.body.innerHTML).not.toContain(TOKEN)
+      expect(localStorage.getItem(voteKey(SHARE_CODE))).not.toContain(TOKEN)
+    })
+
+    it('works alongside adding games, and for a memory-only seat with its notice', async () => {
+      saveMemoryOnlySession()
+      const withRoot = buildOverview({
+        participants: [sam, alex],
+        gameOptions: [makeGameOption('Azul', 0, alex), makeGameOption('Catan', 2, sam), root],
+      })
+      const fetchMock = mockApi({
+        overviews: [overviewOf(base), overviewOf(counts(0, 2)), overviewOf(withRoot)],
+        vote: accepted,
+        addGame: () => Promise.resolve(jsonResponse(root, { status: 201 })),
+      })
+      renderRoute({ pathname: `/g/${SHARE_CODE}`, state: { sessionNotSaved: true } })
+      expect(await screen.findByText(NOT_SAVED_NOTICE)).toBeInTheDocument()
+
+      voteFor('Catan')
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+      submitGame('Root')
+
+      expect(await region('Games').findByText('Added Root.')).toBeInTheDocument()
+      expect(screen.getByText(NOT_SAVED_NOTICE)).toBeInTheDocument()
+      expect(pressed()).toEqual(['Catan'])
+      expect(region('Games').getByRole('button', { name: 'Vote for Root' })).toHaveAttribute('aria-pressed', 'false')
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
+      expect(callsTo(fetchMock, 'POST', GAMES_URL)).toHaveLength(1)
     })
   })
 })

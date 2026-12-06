@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react'
 
-import type { GameOption } from '../api/types'
+import type { GameOption, Uuid } from '../api/types'
 import { voteShare, votesLabel, type GameNightResults } from '../gameNight/results'
 
 interface GameOptionListProps {
@@ -13,13 +13,33 @@ interface GameOptionListProps {
    * example the add-game form). Nothing extra is rendered without it.
    */
   readonly footer?: ReactNode
+  /** Vote controls for a participant with a seat. Without it, the list shows no buttons. */
+  readonly voting?: GameOptionVoting
+}
+
+/** What the vote controls show, and where a vote goes. The parent owns the request. */
+export interface GameOptionVoting {
+  /** This seat's confirmed vote (marked "Your vote"), or null. */
+  readonly selectedId: Uuid | null
+  /** The game a vote is being saved for, or null. While set, every vote button is locked. */
+  readonly pendingId: Uuid | null
+  /** Called for a click on a game that is not already the vote, and only while nothing is pending. */
+  readonly onVote: (gameOptionId: Uuid) => void
+  /** Announced in a polite status region, e.g. "Saving your vote…"; empty for nothing. */
+  readonly status: string
+  /** A failed vote's message, shown as an alert in the card; null for none. */
+  readonly error: string | null
 }
 
 /**
  * The game night's game options with their votes. Leaders are marked with a text label
  * ("Leading", or "Tied" in a tie) as well as amber, so colour is never the only cue.
+ *
+ * With `voting`, each game gets a "Vote for {name}" button. The current vote has aria-pressed and a
+ * visible "Your vote" label. While a vote is saving, the buttons stay focusable but are marked
+ * aria-disabled and ignore clicks (the disabled attribute would drop focus from the pressed one).
  */
-export function GameOptionList({ gameOptions, results, footer }: GameOptionListProps) {
+export function GameOptionList({ gameOptions, results, footer, voting }: GameOptionListProps) {
   const headingId = useId()
   const leadLabel = results.kind === 'leader' ? 'Leading' : results.kind === 'tie' ? 'Tied' : null
   const leaderIds = new Set(results.winners.map((winner) => winner.id))
@@ -43,6 +63,7 @@ export function GameOptionList({ gameOptions, results, footer }: GameOptionListP
         <ul role="list" className="mt-5 flex flex-col gap-3">
           {gameOptions.map((option) => {
             const label = leadLabel !== null && leaderIds.has(option.id) ? leadLabel : null
+            const isMyVote = voting?.selectedId === option.id
             return (
               <li
                 key={option.id}
@@ -61,9 +82,15 @@ export function GameOptionList({ gameOptions, results, footer }: GameOptionListP
                         {label}
                       </span>
                     )}
+                    {isMyVote && (
+                      <span className="rounded-pill border border-success-400/30 bg-success-400/10 px-2.5 py-0.5 text-xs font-medium tracking-wide text-success-400 uppercase">
+                        Your vote
+                      </span>
+                    )}
                     <span className={`text-sm ${label === null ? 'text-cream-300' : 'font-semibold text-accent-300'}`}>
                       {votesLabel(option.voteCount)}
                     </span>
+                    {voting !== undefined && <VoteButton option={option} voting={voting} />}
                   </div>
                 </div>
                 <div aria-hidden="true" className="mt-3 h-1.5 overflow-hidden rounded-pill bg-white/5">
@@ -79,8 +106,59 @@ export function GameOptionList({ gameOptions, results, footer }: GameOptionListP
         </ul>
       )}
 
+      {voting !== undefined && (
+        <div className="mt-4 flex flex-col gap-3">
+          {voting.error !== null && (
+            <p role="alert" className="rounded-xl border border-danger-400/30 bg-danger-400/10 px-4 py-3 text-sm text-danger-300">
+              {voting.error}
+            </p>
+          )}
+          {/* Always mounted, so each new message is announced. */}
+          <p role="status" className="min-h-5 text-sm break-words text-cream-300">
+            {voting.status}
+          </p>
+        </div>
+      )}
+
       {footer !== undefined && <div className="mt-6 border-t border-white/5 pt-6">{footer}</div>}
     </section>
+  )
+}
+
+/**
+ * One game's vote button. Its accessible name is always "Vote for {name}", which contains the visible
+ * "Vote"; the selected state is aria-pressed, not a change of name.
+ */
+function VoteButton({ option, voting }: { readonly option: GameOption; readonly voting: GameOptionVoting }) {
+  const pressed = voting.selectedId === option.id
+  const locked = voting.pendingId !== null
+  const saving = voting.pendingId === option.id
+
+  return (
+    <div className="mt-1 flex items-center gap-2">
+      {saving && (
+        <span aria-hidden="true" className="text-xs text-cream-400">
+          Saving…
+        </span>
+      )}
+      <button
+        type="button"
+        aria-pressed={pressed}
+        aria-disabled={locked ? true : undefined}
+        onClick={() => {
+          // Locked while a vote is saving; voting again for the current vote would change nothing.
+          if (locked || pressed) {
+            return
+          }
+          voting.onVote(option.id)
+        }}
+        className="min-h-11 rounded-pill border border-accent-400/40 px-4 py-2 text-sm font-semibold text-accent-200 transition hover:bg-accent-400/10 active:scale-[0.98] aria-disabled:cursor-wait aria-disabled:opacity-70 aria-disabled:active:scale-100 aria-pressed:border-accent-400 aria-pressed:bg-accent-400 aria-pressed:text-night-950 aria-pressed:hover:bg-accent-400"
+      >
+        {/* The whole name in one node, so no browser can drop the space between its parts. */}
+        <span className="sr-only">Vote for {option.name}</span>
+        <span aria-hidden="true">Vote</span>
+      </button>
+    </div>
   )
 }
 

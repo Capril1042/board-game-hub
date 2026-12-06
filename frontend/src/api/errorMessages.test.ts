@@ -15,6 +15,8 @@ describe('apiErrorMessage', () => {
     ['INVALID_INPUT', 'Something in the form isn’t quite right. Check it and try again.'],
     ['DISPLAY_NAME_TAKEN', 'Someone in this game night already uses that name. Pick another one.'],
     ['GAME_OPTION_NAME_TAKEN', 'That game is already on the list.'],
+    ['GAME_OPTION_NOT_FOUND', 'That game isn’t on this list any more.'],
+    ['VOTE_CONFLICT', 'Your vote didn’t go through. Try again.'],
     ['INVALID_PARTICIPANT_TOKEN', 'Join this game night again to continue.'],
     ['NO_PARTICIPANT_SESSION', 'Join this game night again to continue.'],
     ['GAME_NIGHT_NOT_FOUND', 'We couldn’t find a game night with that code.'],
