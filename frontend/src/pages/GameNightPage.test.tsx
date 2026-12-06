@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PARTICIPANT_TOKEN_HEADER } from '../api/client'
-import type { GameNightOverview } from '../api/types'
+import type { GameNightOverview, Participant } from '../api/types'
 import { myVotes, voteKey } from '../session/myVote'
 import { participantSessions, sessionKey } from '../session/participantSession'
 import { jsonResponse, mockFetch, onlyCall, problemResponse } from '../test/fetchMock'
@@ -1131,6 +1131,313 @@ describe('adding games', () => {
       expect(region('Games').getByRole('button', { name: 'Vote for Root' })).toHaveAttribute('aria-pressed', 'false')
       expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
       expect(callsTo(fetchMock, 'POST', GAMES_URL)).toHaveLength(1)
+    })
+  })
+
+  describe('polling', () => {
+    const VOTES_URL = `${OVERVIEW_URL}/votes`
+    const NO_SUCH_NIGHT = 'No game night with that code'
+    const LOAD_FAILED = 'We couldn’t load this game night'
+
+    afterEach(() => {
+      vi.useRealTimers()
+      myVotes.clearVote(SHARE_CODE)
+    })
+
+    /**
+     * Fakes only setInterval (TanStack's refetchInterval) and Date (staleness). setTimeout stays real,
+     * so React, TanStack's scheduling and Testing Library's timeouts are unaffected. Nothing moves the
+     * fake clock except `nextPoll`/`advance`, so each poll comes exactly 5 seconds after the last
+     * refresh settled (TanStack re-arms the interval on every query update).
+     */
+    function fakeIntervals() {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    }
+
+    /** Waits in real time, without moving the fake clock, until `check` passes. */
+    async function until(check: () => void) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          check()
+          return
+        } catch (error) {
+          if (attempt >= 400) throw error
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+    }
+
+    /** Lets in-flight requests and renders finish, in real time. */
+    async function quiet() {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+
+    function gets(fetchMock: ReturnType<typeof mockFetch>) {
+      return callsTo(fetchMock, 'GET', OVERVIEW_URL).length
+    }
+
+    async function advance(ms: number) {
+      await vi.advanceTimersByTimeAsync(ms)
+    }
+
+    /** Moves the clock 5 seconds and waits for the one poll it should send to settle. */
+    async function nextPoll(fetchMock: ReturnType<typeof mockFetch>) {
+      const before = gets(fetchMock)
+      await advance(5_000)
+      await until(() => {
+        expect(gets(fetchMock)).toBe(before + 1)
+      })
+      await quiet()
+    }
+
+    function night(participants: readonly Participant[], games: [string, number][]) {
+      return buildOverview({
+        participants,
+        gameOptions: games.map(([name, votes]) => makeGameOption(name, votes, name === 'Azul' ? alex : sam)),
+      })
+    }
+
+    function pressed(): string[] {
+      return gameNames().filter(
+        (name) => region('Games').getByRole('button', { name: `Vote for ${name}` }).getAttribute('aria-pressed') === 'true',
+      )
+    }
+
+    it('shows other people’s votes without any action: counts, leaders, ties, results and voted totals', async () => {
+      fakeIntervals()
+      saveSession()
+      const players = [sam, alex, robin]
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(night(players, [['Azul', 0], ['Catan', 1]])),
+          overviewOf(night(players, [['Azul', 1], ['Catan', 1]])),
+          overviewOf(night(players, [['Azul', 2], ['Catan', 1]])),
+        ],
+      })
+      await openPage()
+      expect(rowFor('Catan').getByText('Leading')).toBeInTheDocument()
+      expect(region('Results').getByText('1 of 3 have voted')).toBeInTheDocument()
+
+      await nextPoll(fetchMock)
+      expect(await region('Results').findByText('Tied for the lead')).toBeInTheDocument()
+      expect(rowFor('Azul').getByText('Tied')).toBeInTheDocument()
+      expect(rowFor('Catan').getByText('Tied')).toBeInTheDocument()
+      expect(rowFor('Azul').getByText('1 vote')).toBeInTheDocument()
+      expect(region('Results').getByText('2 of 3 have voted')).toBeInTheDocument()
+
+      await nextPoll(fetchMock)
+      expect(await region('Results').findByText('3 of 3 have voted')).toBeInTheDocument()
+      expect(rowFor('Azul').getByText('Leading')).toBeInTheDocument()
+      expect(rowFor('Azul').getByText('2 votes')).toBeInTheDocument()
+      expect(rowFor('Catan').queryByText(/leading|tied/i)).not.toBeInTheDocument()
+      expect(region('Results').getByText('Azul')).toBeInTheDocument()
+    })
+
+    it('shows new players and games without any action', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(night([sam, alex], [['Azul', 0], ['Catan', 1]])),
+          overviewOf(night([sam, alex, robin], [['Azul', 0], ['Catan', 1], ['Root', 0]])),
+        ],
+      })
+      await openPage()
+      expect(listItems('Players')).toEqual(['Sam (you)', 'Alex'])
+
+      await nextPoll(fetchMock)
+
+      await waitFor(() => {
+        expect(listItems('Players')).toEqual(['Sam (you)', 'Alex', 'Robin'])
+      })
+      expect(gameNames()).toEqual(['Azul', 'Catan', 'Root'])
+      expect(region('Games').getByText('3 games')).toBeInTheDocument()
+      expect(region('Games').getByRole('button', { name: 'Vote for Root' })).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it('keeps the local "Your vote" marker through polls, and never adds one for votes cast elsewhere', async () => {
+      fakeIntervals()
+      saveSession()
+      localStorage.setItem(voteKey(SHARE_CODE), JSON.stringify({ participantId: SAVED_PARTICIPANT_ID, gameOptionId: 'option-Catan' }))
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(night([sam, alex, robin], [['Azul', 0], ['Catan', 1]])),
+          overviewOf(night([sam, alex, robin], [['Azul', 2], ['Catan', 1]])),
+        ],
+      })
+      await openPage()
+      expect(pressed()).toEqual(['Catan'])
+
+      await nextPoll(fetchMock)
+
+      expect(await rowFor('Azul').findByText('2 votes')).toBeInTheDocument()
+      expect(pressed()).toEqual(['Catan'])
+      expect(rowFor('Catan').getByText('Your vote')).toBeInTheDocument()
+      expect(rowFor('Azul').queryByText('Your vote')).not.toBeInTheDocument()
+      expect(region('Games').getAllByText('Your vote')).toHaveLength(1)
+    })
+
+    it('adds no marker when the only change is someone else’s vote and this seat has not voted', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(night([sam, alex], [['Azul', 0], ['Catan', 0]])),
+          overviewOf(night([sam, alex], [['Azul', 0], ['Catan', 1]])),
+        ],
+      })
+      await openPage()
+
+      await nextPoll(fetchMock)
+
+      expect(await rowFor('Catan').findByText('1 vote')).toBeInTheDocument()
+      expect(pressed()).toEqual([])
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+    })
+
+    it('sends exactly one GET per 5-second interval (a single polling loop)', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base)] })
+      await openPage()
+      await quiet()
+      expect(gets(fetchMock)).toBe(1)
+
+      await advance(4_999)
+      await quiet()
+      expect(gets(fetchMock)).toBe(1)
+
+      await advance(1)
+      await until(() => {
+        expect(gets(fetchMock)).toBe(2)
+      })
+      await quiet()
+
+      for (const expected of [3, 4, 5]) {
+        await nextPoll(fetchMock)
+        expect(gets(fetchMock)).toBe(expected)
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(5)
+    })
+
+    it('does not unlock the buttons or move the marker when a poll lands during a held vote', async () => {
+      fakeIntervals()
+      saveSession()
+      const put = held()
+      const afterVote = night([sam, alex], [['Azul', 0], ['Catan', 2]])
+      const fetchMock = mockApi({ overviews: [overviewOf(base), overviewOf(afterVote)], vote: put.respond })
+      await openPage()
+
+      fireEvent.click(region('Games').getByRole('button', { name: 'Vote for Catan' }))
+      await waitFor(() => {
+        expect(region('Games').getByRole('button', { name: 'Vote for Catan' })).toHaveAttribute('aria-disabled', 'true')
+      })
+
+      // A poll arrives while the PUT is still held: the server's counts show, nothing else changes.
+      await nextPoll(fetchMock)
+      expect(await rowFor('Catan').findByText('2 votes')).toBeInTheDocument()
+      for (const name of ['Azul', 'Catan']) {
+        expect(region('Games').getByRole('button', { name: `Vote for ${name}` })).toHaveAttribute('aria-disabled', 'true')
+      }
+      expect(pressed()).toEqual([])
+      expect(region('Games').queryByText('Your vote')).not.toBeInTheDocument()
+      expect(region('Games').getAllByRole('status')[0]).toHaveTextContent('Saving your vote…')
+
+      put.release(new Response(null, { status: 204 }))
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+      expect(region('Games').getByRole('button', { name: 'Vote for Catan' })).not.toHaveAttribute('aria-disabled')
+      expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(1)
+      // Initial load, the poll, and the vote's own refetch.
+      expect(gets(fetchMock)).toBe(3)
+    })
+
+    it('sends nothing while the tab is hidden, and refreshes once when it is shown again', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({
+        overviews: [overviewOf(base), overviewOf(night([sam, alex], [['Azul', 1], ['Catan', 1]]))],
+      })
+      await openPage()
+      await quiet()
+
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      for (let tick = 0; tick < 3; tick++) {
+        await advance(5_000)
+        await quiet()
+      }
+      expect(gets(fetchMock)).toBe(1)
+
+      hidden.mockRestore()
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+
+      expect(await rowFor('Azul').findByText('Tied')).toBeInTheDocument()
+      await quiet()
+      expect(gets(fetchMock)).toBe(2)
+    })
+
+    it('stops polling once the server says the game night does not exist', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(base),
+          () => Promise.resolve(problemResponse(404, { code: 'GAME_NIGHT_NOT_FOUND', retryable: false })),
+        ],
+      })
+      await openPage()
+
+      await nextPoll(fetchMock)
+      expect(await screen.findByRole('heading', { name: NO_SUCH_NIGHT })).toBeInTheDocument()
+
+      for (let tick = 0; tick < 3; tick++) {
+        await advance(5_000)
+        await quiet()
+      }
+      expect(gets(fetchMock)).toBe(2)
+    })
+
+    // Known limitation (existing behaviour, deliberately unchanged in Task 7): the page checks
+    // query.isError before its data, so a poll that fails replaces the dashboard with the error
+    // screen. Polling continues, so the next successful poll brings the dashboard back by itself.
+    it('known limitation: a failed poll shows the error screen until the next successful poll', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({
+        overviews: [
+          overviewOf(base),
+          () => Promise.resolve(problemResponse(500, { code: 'INTERNAL_ERROR', retryable: false })),
+          overviewOf(night([sam, alex], [['Azul', 1], ['Catan', 1]])),
+        ],
+      })
+      await openPage()
+
+      await nextPoll(fetchMock)
+      expect(await screen.findByRole('heading', { name: LOAD_FAILED })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Games' })).not.toBeInTheDocument()
+
+      await nextPoll(fetchMock)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Friday Night' })).toBeInTheDocument()
+      expect(rowFor('Azul').getByText('Tied')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: LOAD_FAILED })).not.toBeInTheDocument()
+      expect(gets(fetchMock)).toBe(3)
+    })
+
+    it('never sends the token with a poll, nor renders it', async () => {
+      fakeIntervals()
+      saveSession()
+      const fetchMock = mockApi({ overviews: [overviewOf(base)] })
+      await openPage()
+
+      await nextPoll(fetchMock)
+      await nextPoll(fetchMock)
+
+      for (const [input, init] of fetchMock.mock.calls) {
+        expect(input).not.toContain(TOKEN)
+        expect(new Headers(init?.headers).has(PARTICIPANT_TOKEN_HEADER)).toBe(false)
+      }
+      expect(document.body.innerHTML).not.toContain(TOKEN)
     })
   })
 })
