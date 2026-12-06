@@ -808,6 +808,7 @@ describe('adding games', () => {
     afterEach(() => {
       // setup.ts empties localStorage; a vote kept in memory must not leak into the next test.
       myVotes.clearVote(SHARE_CODE)
+      vi.useRealTimers()
     })
 
     /** The overview with these vote counts for Azul and Catan (API order: Azul, Catan). */
@@ -1114,7 +1115,9 @@ describe('adding games', () => {
       expect(callsTo(fetchMock, 'PUT', VOTES_URL)).toHaveLength(2)
     })
 
-    it('keeps a confirmed vote when the refetch after it fails, and computes no counts', async () => {
+    it('keeps a confirmed vote when the refetch after it fails, shows the last counts, and computes none', async () => {
+      // Intervals are fake so the next poll can be triggered without waiting 5 real seconds.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
       saveSession()
       mockApi({
         overviews: [overviewOf(base), problem(500, 'INTERNAL_ERROR'), overviewOf(counts(0, 2))],
@@ -1124,18 +1127,46 @@ describe('adding games', () => {
 
       voteFor('Catan')
 
-      // Existing behaviour (not changed here): a failed refetch shows the page's error screen.
-      expect(await screen.findByRole('heading', { name: 'We couldn’t load this game night' })).toBeInTheDocument()
+      // The refetch after the 204 fails: the dashboard stays, with the last loaded counts.
+      expect(await screen.findByText('Reconnecting…')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(pressed()).toEqual(['Catan'])
+      })
+      expect(rowFor('Catan').getByText('1 vote')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'We couldn’t load this game night' })).not.toBeInTheDocument()
       expect(JSON.parse(localStorage.getItem(voteKey(SHARE_CODE)) ?? 'null')).toEqual({
         participantId: SAVED_PARTICIPANT_ID,
         gameOptionId: 'option-Catan',
       })
 
-      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      // The next poll succeeds: the server's counts, and the notice is gone.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(await rowFor('Catan').findByText('2 votes')).toBeInTheDocument()
       await waitFor(() => {
-        expect(pressed()).toEqual(['Catan'])
+        expect(screen.queryByText('Reconnecting…')).not.toBeInTheDocument()
       })
-      expect(rowFor('Catan').getByText('2 votes')).toBeInTheDocument()
+      expect(pressed()).toEqual(['Catan'])
+    })
+
+    it('shows a failed vote or game as that form’s own error, never as "Reconnecting…"', async () => {
+      saveSession()
+      mockApi({
+        overviews: [overviewOf(base)],
+        vote: problem(409, 'VOTE_CONFLICT'),
+        addGame: problem(500, 'INTERNAL_ERROR'),
+      })
+      await openPage()
+
+      voteFor('Catan')
+      expect(await region('Games').findByText('Your vote didn’t go through. Try again.')).toHaveAttribute('role', 'alert')
+      submitGame('Root')
+      expect(
+        await region('Games').findByText('Something went wrong on our side. Please try again in a moment.'),
+      ).toHaveAttribute('role', 'alert')
+
+      expect(screen.queryByText('Reconnecting…')).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'We couldn’t load this game night' })).not.toBeInTheDocument()
+      expect(gameNames()).toEqual(['Azul', 'Catan'])
     })
 
     it('sends the token only in the vote header, and keeps it out of URLs, the page and the vote record', async () => {
@@ -1454,30 +1485,138 @@ describe('adding games', () => {
       expect(gets(fetchMock)).toBe(2)
     })
 
-    // Known limitation (existing behaviour, deliberately unchanged in Task 7): the page checks
-    // query.isError before its data, so a poll that fails replaces the dashboard with the error
-    // screen. Polling continues, so the next successful poll brings the dashboard back by itself.
-    it('known limitation: a failed poll shows the error screen until the next successful poll', async () => {
-      fakeIntervals()
-      saveSession()
-      const fetchMock = mockApi({
-        overviews: [
-          overviewOf(base),
-          () => Promise.resolve(problemResponse(500, { code: 'INTERNAL_ERROR', retryable: false })),
-          overviewOf(night([sam, alex], [['Azul', 1], ['Catan', 1]])),
-        ],
+    describe('when a poll fails after the overview has loaded', () => {
+      const RECONNECTING = 'Reconnecting…'
+      const failure: Respond = () => Promise.resolve(problemResponse(500, { code: 'INTERNAL_ERROR', retryable: false }))
+
+      afterEach(() => {
+        Reflect.deleteProperty(navigator, 'clipboard')
       })
-      await openPage()
 
-      await nextPoll(fetchMock)
-      expect(await screen.findByRole('heading', { name: LOAD_FAILED })).toBeInTheDocument()
-      expect(screen.queryByRole('region', { name: 'Games' })).not.toBeInTheDocument()
+      /** The status region under the title that announces reconnecting. */
+      function reconnectStatus(): HTMLElement {
+        const status = screen.getByRole('heading', { level: 1 }).nextElementSibling
+        if (!(status instanceof HTMLElement)) throw new Error('No status region after the title')
+        return status
+      }
 
-      await nextPoll(fetchMock)
-      expect(await screen.findByRole('heading', { level: 1, name: 'Friday Night' })).toBeInTheDocument()
-      expect(rowFor('Azul').getByText('Tied')).toBeInTheDocument()
-      expect(screen.queryByRole('heading', { name: LOAD_FAILED })).not.toBeInTheDocument()
-      expect(gets(fetchMock)).toBe(3)
+      /** Advances to the next poll and waits, on the request count only, until it has been sent. */
+      async function pollOnce(fetchMock: ReturnType<typeof mockFetch>) {
+        const before = gets(fetchMock)
+        await advance(5_000)
+        await until(() => {
+          expect(gets(fetchMock)).toBe(before + 1)
+        })
+      }
+
+      it('keeps the whole dashboard, says "Reconnecting…", and recovers on the next successful poll', async () => {
+        fakeIntervals()
+        saveSession()
+        localStorage.setItem(voteKey(SHARE_CODE), JSON.stringify({ participantId: SAVED_PARTICIPANT_ID, gameOptionId: 'option-Catan' }))
+        const fetchMock = mockApi({
+          overviews: [overviewOf(base), failure, overviewOf(night([sam, alex, robin], [['Azul', 1], ['Catan', 1]]))],
+        })
+        await openPage()
+        expect(reconnectStatus()).toHaveAttribute('role', 'status')
+        expect(reconnectStatus()).toHaveTextContent('')
+
+        await pollOnce(fetchMock)
+
+        // Announced in the status region that was already mounted.
+        await waitFor(() => {
+          expect(reconnectStatus()).toHaveTextContent(RECONNECTING)
+        })
+        // Everything from the last overview is still there.
+        expect(screen.getByRole('heading', { level: 1, name: 'Friday Night' })).toBeInTheDocument()
+        expect(gameNames()).toEqual(['Azul', 'Catan'])
+        expect(rowFor('Catan').getByText('1 vote')).toBeInTheDocument()
+        expect(rowFor('Catan').getByText('Leading')).toBeInTheDocument()
+        expect(rowFor('Catan').getByText('Your vote')).toBeInTheDocument()
+        expect(region('Games').getByRole('button', { name: 'Vote for Catan' })).toHaveAttribute('aria-pressed', 'true')
+        expect(region('Results').getByText('1 of 2 have voted')).toBeInTheDocument()
+        expect(listItems('Players')).toEqual(['Sam (you)', 'Alex'])
+        expect(screen.getByLabelText('Invite link')).toHaveValue(`${window.location.origin}/g/${SHARE_CODE}`)
+        expect(screen.getByLabelText('Add a game')).toBeInTheDocument()
+        // Not the blocking error screen.
+        expect(screen.queryByRole('heading', { name: LOAD_FAILED })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+
+        await pollOnce(fetchMock)
+
+        await waitFor(() => {
+          expect(reconnectStatus()).toHaveTextContent('')
+        })
+        expect(rowFor('Azul').getByText('Tied')).toBeInTheDocument()
+        expect(listItems('Players')).toEqual(['Sam (you)', 'Alex', 'Robin'])
+        expect(region('Results').getByText('2 of 3 have voted')).toBeInTheDocument()
+        expect(rowFor('Catan').getByText('Your vote')).toBeInTheDocument()
+        expect(screen.queryByText(RECONNECTING)).not.toBeInTheDocument()
+      })
+
+      it('stays on the dashboard through several failed polls in a row', async () => {
+        fakeIntervals()
+        saveSession()
+        const fetchMock = mockApi({ overviews: [overviewOf(base), failure, failure, failure, overviewOf(base)] })
+        await openPage()
+
+        for (let poll = 0; poll < 3; poll++) {
+          await pollOnce(fetchMock)
+          await waitFor(() => {
+            expect(reconnectStatus()).toHaveTextContent(RECONNECTING)
+          })
+          expect(gameNames()).toEqual(['Azul', 'Catan'])
+        }
+
+        await pollOnce(fetchMock)
+        await waitFor(() => {
+          expect(reconnectStatus()).toHaveTextContent('')
+        })
+        expect(gets(fetchMock)).toBe(5)
+      })
+
+      it('keeps the invite link working while reconnecting', async () => {
+        fakeIntervals()
+        saveSession()
+        const writeText = vi.fn(() => Promise.resolve())
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+        const fetchMock = mockApi({ overviews: [overviewOf(base), failure] })
+        await openPage()
+
+        await pollOnce(fetchMock)
+        await waitFor(() => {
+          expect(reconnectStatus()).toHaveTextContent(RECONNECTING)
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Copy invite link' }))
+
+        expect(await screen.findByText('Copied')).toHaveAttribute('role', 'status')
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}/g/${SHARE_CODE}`)
+      })
+
+      it('still shows the blocking error screen, without "Reconnecting…", when the first load fails', async () => {
+        fakeIntervals()
+        mockApi({ overviews: [failure] })
+
+        renderRoute(`/g/${SHARE_CODE}`)
+
+        expect(await screen.findByRole('heading', { name: LOAD_FAILED })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+        expect(screen.queryByText(RECONNECTING)).not.toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: 'Games' })).not.toBeInTheDocument()
+      })
+
+      it('shows the not-found screen, not "Reconnecting…", when the game night has gone (polling has stopped)', async () => {
+        fakeIntervals()
+        saveSession()
+        const fetchMock = mockApi({
+          overviews: [overviewOf(base), () => Promise.resolve(problemResponse(404, { code: 'GAME_NIGHT_NOT_FOUND', retryable: false }))],
+        })
+        await openPage()
+
+        await pollOnce(fetchMock)
+
+        expect(await screen.findByRole('heading', { name: NO_SUCH_NIGHT })).toBeInTheDocument()
+        expect(screen.queryByText(RECONNECTING)).not.toBeInTheDocument()
+      })
     })
 
     it('never sends the token with a poll, nor renders it', async () => {

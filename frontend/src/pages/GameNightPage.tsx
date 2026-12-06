@@ -200,8 +200,13 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
     )
   }
 
-  if (query.isError) {
-    if (isApiError(query.error) && query.error.code === 'GAME_NIGHT_NOT_FOUND') {
+  const gameNight = query.data
+  const notFound = isApiError(query.error) && query.error.code === 'GAME_NIGHT_NOT_FOUND'
+  // The error screens are for when there is nothing to show. Once an overview has loaded, a failed
+  // refetch keeps it on screen (with "Reconnecting…" below) and polling keeps trying. The exception
+  // is GAME_NIGHT_NOT_FOUND: it is final, and polling stops, so nothing would ever reconnect.
+  if (gameNight === undefined || notFound) {
+    if (notFound) {
       return (
         <Message
           heading="No game night with that code"
@@ -229,8 +234,9 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
     )
   }
 
-  const gameNight = query.data
   const results = describeResults(gameNight)
+  /** The last refetch failed; the overview shown is the last one that loaded. */
+  const reconnecting = query.isError
   // The flag only means something while the session really is held in memory: after a reload the
   // history state may survive but the session does not, and a later persisted join replaces the flag
   // only once navigation completes.
@@ -246,6 +252,15 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
         <h1 className="font-display text-4xl leading-[1.1] font-semibold tracking-tight text-balance break-words text-cream-50 sm:text-5xl">
           {gameNight.title}
         </h1>
+        {/* Always mounted, so "Reconnecting…" is announced when it appears; empty, it takes no space. */}
+        <p role="status">
+          {reconnecting && (
+            <span className="mt-3 inline-flex items-center gap-2 rounded-pill border border-white/10 bg-charcoal-800/80 px-3 py-1 text-xs text-cream-300">
+              <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-accent-400" />
+              Reconnecting…
+            </span>
+          )}
+        </p>
       </div>
 
       {/* DOM order is the mobile order: seat, results, games, players. On large screens the grid
