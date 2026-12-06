@@ -11,6 +11,7 @@ import type { GameOption, Uuid } from '../api/types'
 import { SESSION_NOT_SAVED_STATE, gameNightPath, isSessionNotSavedState } from '../app/gameNightNavigation'
 import { AddGameForm } from '../components/AddGameForm'
 import { GameOptionList } from '../components/GameOptionList'
+import { InviteLink } from '../components/InviteLink'
 import { JoinThisGameNightForm, type JoinedSeat } from '../components/JoinThisGameNightForm'
 import { ParticipantList } from '../components/ParticipantList'
 import { ResultsSummary } from '../components/ResultsSummary'
@@ -256,6 +257,7 @@ function GameNight({ shareCode }: { readonly shareCode: string }) {
               <p className="text-xs font-medium tracking-wide text-cream-400 uppercase">Share code</p>
               <p className="mt-1 font-display text-2xl font-semibold tracking-[0.2em] text-accent-300">{shareCode}</p>
             </div>
+            <InviteLink shareCode={shareCode} />
             {/* A live region that stays mounted, so joining on this page is announced. */}
             <div role="status">
               {seat === null ? (

@@ -346,6 +346,62 @@ describe('game night dashboard', () => {
 
 // ----- Adding games -----
 
+describe('invite link', () => {
+  const INVITE_URL = `${window.location.origin}/g/${SHARE_CODE}`
+
+  afterEach(() => {
+    // jsdom has no Clipboard API; remove the mock installed by a test.
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  function inviteField(): HTMLInputElement {
+    return screen.getByLabelText('Invite link')
+  }
+
+  it('shows the full invite link in the share card, before your seat', async () => {
+    saveSession()
+    await openDashboard(buildOverview({ participants: [sam] }))
+
+    expect(inviteField()).toHaveValue(INVITE_URL)
+    expect(screen.getByRole('button', { name: 'Copy invite link' })).toBeInTheDocument()
+    const seatText = screen.getByText(/you’re in as/i)
+    expect(inviteField().compareDocumentPosition(seatText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows the invite link to a visitor who has not joined, before the join card', async () => {
+    await openDashboard(buildOverview({ participants: [sam] }))
+
+    expect(inviteField()).toHaveValue(INVITE_URL)
+    const joinCard = screen.getByRole('region', { name: 'Join this game night' })
+    expect(inviteField().compareDocumentPosition(joinCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('uses the canonical share code when the page was opened with a lower-case one', async () => {
+    mockFetch().mockResolvedValue(jsonResponse(buildOverview({ participants: [sam] })))
+    renderRoute(`/g/${SHARE_CODE.toLowerCase()}`)
+    await screen.findByRole('heading', { level: 1, name: 'Friday Night' })
+
+    expect(inviteField()).toHaveValue(INVITE_URL)
+  })
+
+  it('copies a link with no token or session value in it, and announces "Copied"', async () => {
+    saveSession()
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    await openDashboard(buildOverview({ participants: [sam] }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy invite link' }))
+
+    expect(await screen.findByText('Copied')).toHaveAttribute('role', 'status')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(INVITE_URL)
+    for (const value of [TOKEN, SAVED_PARTICIPANT_ID, 'Sam']) {
+      expect(INVITE_URL).not.toContain(value)
+      expect(inviteField().value).not.toContain(value)
+    }
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+  })
+})
+
 describe('adding games', () => {
   const GAMES_URL = `/api/game-nights/${SHARE_CODE}/games`
   const OVERVIEW_URL = `/api/game-nights/${SHARE_CODE}`
