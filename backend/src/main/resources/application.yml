@@ -1,5 +1,16 @@
 server:
-  port: ${SERVER_PORT:8080}
+  # Port precedence: SERVER_PORT (local .env), then the host's PORT, then 8080.
+  # An environment variable SERVER_PORT always wins, so never set it on the host.
+  port: ${SERVER_PORT:${PORT:8080}}
+  request:
+    header:
+      forwarded:
+        # Behind the host's TLS-terminating proxy, let Tomcat apply X-Forwarded-For, -Proto,
+        # -Host and -Port. Chosen over "framework" because Tomcat trusts these headers only
+        # from internal proxy addresses (server.tomcat.remoteip.internal-proxies, kept at its
+        # default private, loopback, link-local and CGNAT ranges) and ignores them from
+        # anyone else.
+        strategy: web-server
 
 spring:
   application:
