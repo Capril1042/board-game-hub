@@ -18,3 +18,35 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+# Public health endpoint only: GET /actuator/health (+ /liveness, /readiness).
+management:
+  endpoints:
+    # No endpoint exists unless granted access below, so a broader exposure setting cannot
+    # publish env, configprops, beans, heapdump, metrics, mappings, etc.
+    access:
+      default: none
+    web:
+      exposure:
+        include: health
+      # No /actuator links page.
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      access: read-only
+      # Public responses carry only the status: no component names or details (DB product,
+      # validation query, disk sizes, error messages). Component paths such as /db return 404.
+      show-details: never
+      show-components: never
+      # Liveness and readiness groups, also outside Kubernetes.
+      probes:
+        enabled: true
+      group:
+        # Liveness: is this process alive? Never depends on PostgreSQL, so a database outage
+        # does not make the platform restart the app.
+        liveness:
+          include: livenessState
+        # Readiness: can the app serve requests? Every API request needs the database.
+        readiness:
+          include: readinessState, db
