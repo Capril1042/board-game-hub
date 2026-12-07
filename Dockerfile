@@ -10,6 +10,9 @@ RUN npm run build
 
 # ---- 2. Backend: Spring Boot jar with the frontend in classpath:/static
 FROM eclipse-temurin:21-jdk AS backend
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends unzip \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /build/backend
 COPY backend/mvnw backend/pom.xml ./
 COPY backend/.mvn/ .mvn/
