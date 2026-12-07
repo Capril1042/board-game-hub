@@ -1,0 +1,24 @@
+# Allowlist: only the two projects go into the build context.
+*
+!frontend/
+!backend/
+
+# Secrets and local environment files, anywhere
+**/.env
+**/.env.*
+**/*.local
+
+# Dependencies and build output (rebuilt inside the image)
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+frontend/**/*.tsbuildinfo
+backend/target/
+
+# Editor, OS and log files
+**/.idea/
+**/.vscode/
+**/*.iml
+**/.DS_Store
+**/*.log

@@ -23,6 +23,7 @@ out/
 
 # ===== Java / Maven build output =====
 target/
+backend/src/main/resources/static/
 *.class
 hs_err_pid*
 replay_pid*
